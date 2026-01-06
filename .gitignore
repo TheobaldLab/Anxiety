@@ -49,4 +49,7 @@ po/*~
 rsconnect/
 
 # Ignore confidential dataset
-MASTER_MERGE.csv
+Data/
+
+#DS_Store
+.DS_Store

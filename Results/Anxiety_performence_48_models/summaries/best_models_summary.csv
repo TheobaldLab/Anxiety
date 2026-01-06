@@ -1,0 +1,13 @@
+"Model","Outcome","Demo_Approach","Model_Type","AIC","R_squared","Delta_AIC","N"
+"M11_z_aveExam_firstgen_only_main_effects","z_aveExam","firstgen_only","main_effects",17679.8874215361,0.118754183889825,0,6595
+"M7_z_aveExam_gender_only_main_effects","z_aveExam","gender_only","main_effects",17806.0841814142,0.0810333096209166,0,6530
+"M3_z_aveExam_race_only_main_effects","z_aveExam","race_only","main_effects",17702.5871653528,0.110879676667174,0,6564
+"M15_z_aveExam_combined_main_effects","z_aveExam","combined","main_effects",16921.3166335885,0.140079261782732,0,6374
+"M27_z_FinalGrade_firstgen_only_main_effects","z_FinalGrade","firstgen_only","main_effects",17953.3551274574,0.093419418213216,0,6595
+"M21_z_FinalGrade_gender_only_anxiety_only","z_FinalGrade","gender_only","anxiety_only",17985.2819345391,0.0563766128059482,0,6530
+"M19_z_FinalGrade_race_only_main_effects","z_FinalGrade","race_only","main_effects",17919.1968174509,0.0852034525496788,0,6564
+"M31_z_FinalGrade_combined_main_effects","z_FinalGrade","combined","main_effects",17186.1985884458,0.110819195453081,0,6374
+"M43_DFW_binary_firstgen_only_main_effects","DFW_binary","firstgen_only","main_effects",3061.64790849059,0.0858442829768496,0,6595
+"M37_DFW_binary_gender_only_anxiety_only","DFW_binary","gender_only","anxiety_only",3114.06173742888,0.0567891490263128,0,6530
+"M35_DFW_binary_race_only_main_effects","DFW_binary","race_only","main_effects",3079.06316472922,0.0815062903036103,0,6564
+"M47_DFW_binary_combined_main_effects","DFW_binary","combined","main_effects",2919.49669674689,0.101658033950674,0,6374

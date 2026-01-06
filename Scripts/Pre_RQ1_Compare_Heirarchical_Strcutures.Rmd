@@ -1,0 +1,186 @@
+---
+title: "Compare_Heirarchical_Strcutures"
+author: "Rachel Potter"
+date: "2025-08-20"
+output: html_document
+---
+
+```{r}
+data <- read_csv("../Data/data_fractional.csv")
+```
+
+
+```{r}
+
+library(lme4)
+library(readr)
+library(performance)
+library(knitr)
+library(dplyr)
+
+```
+
+
+
+
+```{r}
+
+# Function to check model and calculate ICC
+check_model <- function(model, name) {
+  if (isSingular(model)) {
+    cat(name, "- SINGULAR (random effect variance ≈ 0, no clustering)\n")
+    return(0)
+  } else {
+    icc_val <- icc(model)$ICC_adjusted
+    cat(name, "- ICC:", round(icc_val, 3), "\n")
+    return(icc_val)
+  }
+}
+
+# DFW models
+cat("=== DFW ===\n")
+m1 <- glm(DFW_binary ~ Emotions_4, data = data, family = binomial)
+m2 <- glmer(DFW_binary ~ Emotions_4 + (1|Class), data = data, family = binomial)
+m3 <- glmer(DFW_binary ~ Emotions_4 + (1|Institution), data = data, family = binomial)
+m4 <- glmer(DFW_binary ~ Emotions_4 + (1|Institution/Class), data = data, family = binomial)
+
+aic_dfw <- c(AIC(m1), AIC(m2), AIC(m3), AIC(m4))
+names(aic_dfw) <- c("No RE", "Class", "Institution", "Nested")
+cat("AIC values:", paste(names(aic_dfw), "=", round(aic_dfw), collapse = ", "), "\n")
+check_model(m2, "Class")
+check_model(m3, "Institution")
+cat("BEST MODEL FOR DFW:", names(which.min(aic_dfw)), "\n")
+
+# z_aveExam models  
+cat("\n=== z_aveExam ===\n")
+m5 <- lm(z_aveExam ~ Emotions_4, data = data)
+m6 <- lmer(z_aveExam ~ Emotions_4 + (1|Class), data = data, REML = FALSE)
+m7 <- lmer(z_aveExam ~ Emotions_4 + (1|Institution), data = data, REML = FALSE)
+m8 <- lmer(z_aveExam ~ Emotions_4 + (1|Institution/Class), data = data, REML = FALSE)
+
+aic_exam <- c(AIC(m5), AIC(m6), AIC(m7), AIC(m8))
+names(aic_exam) <- c("No RE", "Class", "Institution", "Nested")
+cat("AIC values:", paste(names(aic_exam), "=", round(aic_exam), collapse = ", "), "\n")
+check_model(m6, "Class")
+check_model(m7, "Institution")
+cat("BEST MODEL FOR z_aveExam:", names(which.min(aic_exam)), "\n")
+
+# z_FinalGrade models
+cat("\n=== z_FinalGrade ===\n") 
+m9 <- lm(z_FinalGrade ~ Emotions_4, data = data)
+m10 <- lmer(z_FinalGrade ~ Emotions_4 + (1|Class), data = data, REML = FALSE)
+m11 <- lmer(z_FinalGrade ~ Emotions_4 + (1|Institution), data = data, REML = FALSE)
+m12 <- lmer(z_FinalGrade ~ Emotions_4 + (1|Institution/Class), data = data, REML = FALSE)
+
+aic_grade <- c(AIC(m9), AIC(m10), AIC(m11), AIC(m12))
+names(aic_grade) <- c("No RE", "Class", "Institution", "Nested")
+cat("AIC values:", paste(names(aic_grade), "=", round(aic_grade), collapse = ", "), "\n")
+check_model(m10, "Class")
+check_model(m11, "Institution")
+cat("BEST MODEL FOR z_FinalGrade:", names(which.min(aic_grade)), "\n")
+
+
+cat("\n=== FINAL RECOMMENDATIONS ===\n")
+cat("DFW: Use", names(which.min(aic_dfw)), "\n")
+
+# For z_aveExam, check if ICC is too small despite lower AIC
+if (exists("m6") && !isSingular(m6)) {
+  icc_class <- icc(m6)$ICC_adjusted
+  aic_diff <- min(aic_exam) - aic_exam["No RE"]
+  if (icc_class < 0.05 && abs(aic_diff) < 4) {
+    cat("z_aveExam: Use No RE (ICC too small:", round(icc_class, 3), ", AIC diff trivial:", round(aic_diff, 1), ")\n")
+  } else {
+    cat("z_aveExam: Use", names(which.min(aic_exam)), "\n")
+  }
+} else {
+  cat("z_aveExam: Use", names(which.min(aic_exam)), "\n")
+}
+
+# Same logic for z_FinalGrade
+if (exists("m10") && !isSingular(m10)) {
+  icc_class <- icc(m10)$ICC_adjusted
+  aic_diff <- min(aic_grade) - aic_grade["No RE"]
+  if (icc_class < 0.05 && abs(aic_diff) < 4) {
+    cat("z_FinalGrade: Use No RE (ICC too small:", round(icc_class, 3), ", AIC diff trivial:", round(aic_diff, 1), ")\n")
+  } else {
+    cat("z_FinalGrade: Use", names(which.min(aic_grade)), "\n")
+  }
+} else {
+  cat("z_FinalGrade: Use", names(which.min(aic_grade)), "\n")
+}
+
+cat("\nNOTE: When ICC < 0.05 and AIC difference < 4, prefer simpler model\n")
+```
+
+```{r}
+library(dplyr)
+library(lme4)
+
+# Prepare data
+df <- read.csv("../Data/data_final_disagg.csv") %>%
+  filter(!is.na(anxiety), !is.na(Emotions_4), !is.na(z_aveExam), 
+         !is.na(z_FinalGrade), !is.na(DFW_binary)) %>%
+  mutate(anxiety_dummy = relevel(factor(Emotions_4), ref = "1"))
+
+# Define random effects
+re_specs <- list(
+  none = c("None", ""),
+  class_only = c("Class only", "+ (1|Class)"),
+  institution_only = c("Institution only", "+ (1|Institution)"),
+  both = c("Class + Institution", "+ (1|Class) + (1|Institution)"),
+  nested = c("Class nested in Institution", "+ (1|Institution/Class)")
+)
+
+glmer_ctrl <- glmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 2e5), calc.derivs = FALSE)
+
+# Fit all models
+results <- expand.grid(
+  Outcome = c("z_aveExam", "z_FinalGrade", "DFW_binary"),
+  RE = names(re_specs),
+  stringsAsFactors = FALSE
+) %>%
+  rowwise() %>%
+  mutate(
+    fmla = as.formula(paste(Outcome, "~ anxiety_dummy", re_specs[[RE]][2])),
+    model = list({
+      if (Outcome == "DFW_binary") {
+        if (RE == "none") glm(fmla, df, family = binomial) 
+        else glmer(fmla, df, family = binomial, control = glmer_ctrl)
+      } else {
+        if (RE == "none") lm(fmla, df) 
+        else lmer(fmla, df)
+      }
+    }),
+    Random_Effects = re_specs[[RE]][1],
+    k = attr(logLik(model), "df"),
+    LL = as.numeric(logLik(model)),
+    AIC = AIC(model),
+    Singular = if(RE == "none") FALSE else isSingular(model)
+  ) %>%
+  ungroup()
+
+# Format and save
+results %>%
+  group_by(Outcome) %>%
+  mutate(Delta_AIC = AIC - min(AIC)) %>%
+  ungroup() %>%
+  mutate(
+    Outcome = factor(Outcome, 
+                     levels = c("z_aveExam", "z_FinalGrade", "DFW_binary"),
+                     labels = c("z-score Average Exam", "z-score Final Grade", "DFW")),
+    Singular_Indicator = ifelse(Singular, "*", "")
+  ) %>%
+  select(Outcome, Random_Effects, k, LL, AIC, Delta_AIC, Singular_Indicator) %>%
+  mutate(across(c(LL, AIC, Delta_AIC), ~round(., 1))) %>%
+  rename(`Random Effects Structure` = Random_Effects,
+         `Log-Likelihood` = LL,
+         `ΔAIC` = Delta_AIC,
+         `Singular Fit` = Singular_Indicator) %>%
+  write.csv("model_comparison_table.csv", row.names = FALSE)
+```
+
+
+
+
+
+

@@ -1,0 +1,61 @@
+Coefficient,Estimate,Std_Error,CI_95,t_value,p_value,Sig
+(Intercept),0.30299918,0.027997832,"[0.248, 0.358]",10.8222371,4.66E-27,***
+anxiety_dummy2,-0.093690075,0.035542645,"[-0.163, -0.024]",-2.635990516,0.008409728,**
+anxiety_dummy3,-0.286843755,0.035872733,"[-0.357, -0.217]",-7.996150074,1.52E-15,***
+anxiety_dummy4,-0.585500436,0.038219282,"[-0.660, -0.511]",-15.31950366,4.85E-52,***
+anxiety_dummy5,-0.75562489,0.049545436,"[-0.853, -0.658]",-15.25115028,1.33E-51,***
+race_wecAsian,0.05091885,0.052476374,"[-0.052, 0.154]",0.970319512,0.331924422,
+race_wecAsian-White,-0.016900009,0.125800851,"[-0.264, 0.230]",-0.134339384,0.893138493,
+race_wecBlack,-0.397650089,0.15464319,"[-0.701, -0.094]",-2.571403825,0.010151395,*
+race_wecIndigenous + Indigenous Multiracial,-0.212124619,0.158980501,"[-0.524, 0.100]",-1.334280731,0.182159988,
+race_wecLatine,-0.233209928,0.093174387,"[-0.416, -0.051]",-2.502940302,0.012341696,*
+race_wecLatine-White,-0.201524181,0.110141976,"[-0.417, 0.014]",-1.829676463,0.06734546,
+race_wecMiddle Eastern and North African,0.301808349,0.259589859,"[-0.207, 0.811]",1.162635361,0.245021418,
+race_wecOther Multiracial PEER,-0.014722841,0.143727251,"[-0.296, 0.267]",-0.102435976,0.918413882,
+FirstGen_wecFirst Generation,-0.251022099,0.045565892,"[-0.340, -0.162]",-5.508991233,3.75E-08,***
+gender_wecMan,0.132218993,0.039098159,"[0.056, 0.209]",3.381719107,0.000724712,***
+"gender_wecNon-binary, Trans, or Other Gender Identity",0.26075627,0.135113989,"[-0.004, 0.526]",1.929898392,0.053664171,
+anxiety_dummy2:race_wecAsian,0.088959006,0.066040511,"[-0.041, 0.218]",1.347036913,0.178016687,
+anxiety_dummy3:race_wecAsian,0.117161864,0.06651448,"[-0.013, 0.248]",1.761449001,0.07821083,
+anxiety_dummy4:race_wecAsian,0.143107381,0.07149663,"[0.003, 0.283]",2.001596175,0.045370891,*
+anxiety_dummy5:race_wecAsian,0.105026541,0.089389041,"[-0.070, 0.280]",1.174937552,0.240064007,
+anxiety_dummy2:race_wecAsian-White,0.207861176,0.15839942,"[-0.103, 0.518]",1.312259703,0.189480226,
+anxiety_dummy3:race_wecAsian-White,0.016525742,0.164314722,"[-0.306, 0.339]",0.100573715,0.919892056,
+anxiety_dummy4:race_wecAsian-White,-0.193464906,0.190150384,"[-0.566, 0.179]",-1.017431059,0.308987396,
+anxiety_dummy5:race_wecAsian-White,0.159146291,0.276961139,"[-0.384, 0.702]",0.574615961,0.565571527,
+anxiety_dummy2:race_wecBlack,0.086337173,0.20545191,"[-0.316, 0.489]",0.420230569,0.674331325,
+anxiety_dummy3:race_wecBlack,0.07909009,0.181623138,"[-0.277, 0.435]",0.435462633,0.663241542,
+anxiety_dummy4:race_wecBlack,0.101267314,0.193762049,"[-0.279, 0.481]",0.522637508,0.601244871,
+anxiety_dummy5:race_wecBlack,-0.23669154,0.22427493,"[-0.676, 0.203]",-1.055363346,0.29129956,
+anxiety_dummy2:race_wecIndigenous + Indigenous Multiracial,-0.058851064,0.204322438,"[-0.459, 0.342]",-0.288030351,0.773332959,
+anxiety_dummy3:race_wecIndigenous + Indigenous Multiracial,-0.035987893,0.207807469,"[-0.443, 0.371]",-0.173179018,0.862516267,
+anxiety_dummy4:race_wecIndigenous + Indigenous Multiracial,-0.062819529,0.213229932,"[-0.481, 0.355]",-0.294609338,0.768302013,
+anxiety_dummy5:race_wecIndigenous + Indigenous Multiracial,0.434687371,0.275999275,"[-0.106, 0.976]",1.574958381,0.115316152,
+anxiety_dummy2:race_wecLatine,0.023668144,0.115756214,"[-0.203, 0.251]",0.204465427,0.837996397,
+anxiety_dummy3:race_wecLatine,-0.070903255,0.114173767,"[-0.295, 0.153]",-0.621011784,0.534614287,
+anxiety_dummy4:race_wecLatine,-0.005402844,0.121391685,"[-0.243, 0.233]",-0.044507533,0.964501255,
+anxiety_dummy5:race_wecLatine,0.200761492,0.141239005,"[-0.076, 0.478]",1.421430945,0.155240903,
+anxiety_dummy2:race_wecLatine-White,0.046493263,0.140292197,"[-0.229, 0.322]",0.331403056,0.740351055,
+anxiety_dummy3:race_wecLatine-White,0.151939947,0.143418296,"[-0.129, 0.433]",1.05941816,0.289449908,
+anxiety_dummy4:race_wecLatine-White,0.092020606,0.148303449,"[-0.199, 0.383]",0.620488648,0.53495852,
+anxiety_dummy5:race_wecLatine-White,0.278073638,0.213997169,"[-0.141, 0.698]",1.299426709,0.193844973,
+anxiety_dummy2:race_wecMiddle Eastern and North African,-0.491416726,0.322722573,"[-1.124, 0.141]",-1.522721886,0.127878379,
+anxiety_dummy3:race_wecMiddle Eastern and North African,-0.372569158,0.300158389,"[-0.961, 0.216]",-1.241241865,0.214562525,
+anxiety_dummy4:race_wecMiddle Eastern and North African,-0.149875543,0.299458998,"[-0.737, 0.437]",-0.500487694,0.616749163,
+anxiety_dummy5:race_wecMiddle Eastern and North African,-0.830943189,0.349545276,"[-1.516, -0.146]",-2.377211902,0.01747368,*
+anxiety_dummy2:race_wecOther Multiracial PEER,-0.225577027,0.185758508,"[-0.590, 0.139]",-1.214356368,0.224657084,
+anxiety_dummy3:race_wecOther Multiracial PEER,0.008461812,0.194118329,"[-0.372, 0.389]",0.043591001,0.965231804,
+anxiety_dummy4:race_wecOther Multiracial PEER,-0.009019595,0.200603842,"[-0.402, 0.384]",-0.044962225,0.96413884,
+anxiety_dummy5:race_wecOther Multiracial PEER,-0.181160439,0.230770837,"[-0.634, 0.271]",-0.785023105,0.432469475,
+anxiety_dummy2:FirstGen_wecFirst Generation,0.016877703,0.058008508,"[-0.097, 0.131]",0.290952192,0.77109744,
+anxiety_dummy3:FirstGen_wecFirst Generation,-0.012297365,0.057703185,"[-0.125, 0.101]",-0.213114146,0.831244812,
+anxiety_dummy4:FirstGen_wecFirst Generation,-0.002058364,0.061046524,"[-0.122, 0.118]",-0.033717955,0.973103127,
+anxiety_dummy5:FirstGen_wecFirst Generation,-0.033712664,0.074982995,"[-0.181, 0.113]",-0.449604128,0.653011344,
+anxiety_dummy2:gender_wecMan,-0.090674781,0.050436711,"[-0.190, 0.008]",-1.797793284,0.072257529,
+anxiety_dummy3:gender_wecMan,-0.074894836,0.052019369,"[-0.177, 0.027]",-1.439749033,0.149987992,
+anxiety_dummy4:gender_wecMan,-0.105595482,0.056756279,"[-0.217, 0.006]",-1.860507484,0.062860217,
+anxiety_dummy5:gender_wecMan,-0.028369618,0.078377504,"[-0.182, 0.125]",-0.361961229,0.717393117,
+"anxiety_dummy2:gender_wecNon-binary, Trans, or Other Gender Identity",-0.235674775,0.169369629,"[-0.568, 0.096]",-1.39148191,0.164128362,
+"anxiety_dummy3:gender_wecNon-binary, Trans, or Other Gender Identity",-0.246075113,0.176559085,"[-0.592, 0.100]",-1.393726709,0.163449198,
+"anxiety_dummy4:gender_wecNon-binary, Trans, or Other Gender Identity",-0.112245496,0.186298957,"[-0.477, 0.253]",-0.602502012,0.546861661,
+"anxiety_dummy5:gender_wecNon-binary, Trans, or Other Gender Identity",-0.684715297,0.234946452,"[-1.145, -0.224]",-2.914346185,0.003576864,**

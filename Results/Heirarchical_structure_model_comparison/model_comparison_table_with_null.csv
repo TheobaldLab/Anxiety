@@ -1,0 +1,16 @@
+Outcome,Random Effects Structure,k,Log-Likelihood,AIC,_AIC,Singular Fit
+z-score Average Exam,None,6,-9178.5,18369,0,
+z-score Average Exam,Class only,7,-9189.3,18392.6,23.7,
+z-score Average Exam,Institution only,7,-9191.5,18397.1,28.1,
+z-score Average Exam,Class + Institution,8,-9189.3,18394.6,25.7,*
+z-score Average Exam,Class nested in Institution,8,-9189.3,18394.6,25.7,*
+z-score Final Grade,None,6,-9288.3,18588.6,0,
+z-score Final Grade,Class only,7,-9301.4,18616.7,28.2,
+z-score Final Grade,Institution only,7,-9301.7,18617.4,28.8,
+z-score Final Grade,Class + Institution,8,-9301.4,18618.7,30.2,*
+z-score Final Grade,Class nested in Institution,8,-9301.4,18618.7,30.2,*
+DFW,None,5,-1772,3553.9,339.6,
+DFW,Class only,6,-1604.5,3220.9,6.6,
+DFW,Institution only,6,-1660.2,3332.4,118.1,
+DFW,Class + Institution,7,-1600.2,3214.4,0,
+DFW,Class nested in Institution,7,-1600.2,3214.4,0,

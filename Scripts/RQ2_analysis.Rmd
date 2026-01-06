@@ -1,0 +1,2356 @@
+---
+title: "RQ2_final_disagg"
+author: "Rachel Potter"
+date: "2025-08-22"
+output: html_document
+---
+
+```{r load packages}
+#load necessary packages
+library(dplyr)
+library(readr)
+library(forcats)
+library(tidyr)
+library(ggplot2)
+library(wec)
+```
+
+
+
+
+
+```{r mean anxiety levels compared to grand mean}
+# Load required libraries
+library(dplyr)
+library(tidyr)
+
+# Read the data
+data <- read.csv("../Data/data_final_disagg.csv")
+
+# Remove rows with NA in anxiety or any grouping variable
+# Also exclude "other" and "Missing" race categories
+data_clean <- data %>%
+  filter(!is.na(anxiety),
+         !is.na(FirstGen),
+         !is.na(gender_cat),
+         !is.na(race_category_final),
+         !grepl("other", race_category_final, ignore.case = TRUE),
+         !grepl("missing", race_category_final, ignore.case = TRUE))
+
+# Calculate grand mean and SD for significance testing
+grand_mean <- mean(data_clean$anxiety)
+grand_sd <- sd(data_clean$anxiety)
+grand_n <- nrow(data_clean)
+
+cat("Grand Mean Anxiety:", round(grand_mean, 3), "\n")
+cat("Grand SD:", round(grand_sd, 3), "\n")
+cat("Total N:", grand_n, "\n\n")
+
+# Function to perform one-sample t-test against grand mean
+test_vs_grand_mean <- function(x) {
+  if(length(x) < 2) return(list(p_value = NA, sig = ""))
+  
+  test <- t.test(x, mu = grand_mean)
+  p_val <- test$p.value
+  sig <- ifelse(p_val < 0.001, "***",
+                ifelse(p_val < 0.01, "**",
+                       ifelse(p_val < 0.05, "*", "ns")))
+  
+  return(list(p_value = p_val, sig = sig))
+}
+
+# Calculate statistics for First-Generation Status
+firstgen_stats <- data_clean %>%
+  group_by(FirstGen) %>%
+  summarise(
+    n = n(),
+    mean_anxiety = mean(anxiety),
+    sd_anxiety = sd(anxiety),
+    .groups = 'drop'
+  ) %>%
+  rowwise() %>%
+  mutate(
+    test_result = list(test_vs_grand_mean(data_clean$anxiety[data_clean$FirstGen == FirstGen])),
+    p_value = test_result$p_value,
+    significance = test_result$sig
+  ) %>%
+  select(-test_result) %>%
+  mutate(category = "First-Generation Status",
+         group = FirstGen) %>%
+  select(category, group, n, mean_anxiety, sd_anxiety, p_value, significance)
+
+# Calculate statistics for Gender
+gender_stats <- data_clean %>%
+  group_by(gender_cat) %>%
+  summarise(
+    n = n(),
+    mean_anxiety = mean(anxiety),
+    sd_anxiety = sd(anxiety),
+    .groups = 'drop'
+  ) %>%
+  rowwise() %>%
+  mutate(
+    test_result = list(test_vs_grand_mean(data_clean$anxiety[data_clean$gender_cat == gender_cat])),
+    p_value = test_result$p_value,
+    significance = test_result$sig
+  ) %>%
+  select(-test_result) %>%
+  mutate(category = "Gender",
+         group = gender_cat) %>%
+  select(category, group, n, mean_anxiety, sd_anxiety, p_value, significance)
+
+# Calculate statistics for Race/Ethnicity
+race_stats <- data_clean %>%
+  group_by(race_category_final) %>%
+  summarise(
+    n = n(),
+    mean_anxiety = mean(anxiety),
+    sd_anxiety = sd(anxiety),
+    .groups = 'drop'
+  ) %>%
+  rowwise() %>%
+  mutate(
+    test_result = list(test_vs_grand_mean(data_clean$anxiety[data_clean$race_category_final == race_category_final])),
+    p_value = test_result$p_value,
+    significance = test_result$sig
+  ) %>%
+  select(-test_result) %>%
+  mutate(category = "Race/Ethnicity",
+         group = race_category_final) %>%
+  select(category, group, n, mean_anxiety, sd_anxiety, p_value, significance)
+
+# Calculate statistics for Race x First-Generation interaction
+race_firstgen_stats <- data_clean %>%
+  filter(!grepl("missing", race_category_final, ignore.case = TRUE)) %>%
+  group_by(race_category_final, FirstGen) %>%
+  summarise(
+    n = n(),
+    mean_anxiety = mean(anxiety),
+    sd_anxiety = sd(anxiety),
+    .groups = 'drop'
+  ) %>%
+  rowwise() %>%
+  mutate(
+    test_result = list(test_vs_grand_mean(data_clean$anxiety[
+      data_clean$race_category_final == race_category_final & 
+      data_clean$FirstGen == FirstGen])),
+    p_value = test_result$p_value,
+    significance = test_result$sig
+  ) %>%
+  select(-test_result) %>%
+  mutate(category = "Race x First-Generation",
+         group = paste(race_category_final, "x", FirstGen)) %>%
+  select(category, group, n, mean_anxiety, sd_anxiety, p_value, significance)
+
+# Combine all statistics into one table
+all_stats <- bind_rows(
+  firstgen_stats,
+  gender_stats,
+  race_stats,
+  race_firstgen_stats
+) %>%
+  arrange(category, desc(mean_anxiety))
+
+# Print the combined table
+print(all_stats)
+
+# Export to single CSV file
+write.csv(all_stats, "anxiety_all_groups.csv", row.names = FALSE)
+
+cat("\nAll results have been exported to anxiety_all_groups.csv")
+cat("\nSignificance codes: *** p<0.001, ** p<0.01, * p<0.05, ns = not significant")
+```
+
+
+
+```{r four panel plot gender over 10}
+# Three-Panel Gender Identity Visualization - CORRECTED VERSION
+# Works with any dataset by dynamically mapping components to shorthand
+
+library(tidyverse)
+library(patchwork)
+
+# Read the data
+data <- read.csv("../Data/data_final_disagg.csv")
+
+component_map <- c(
+  "Female &/or Feminine &/or Woman" = "Woman",
+  "Male &/or Masculine &/or Man" = "Man",
+  "Genderqueer and/or non-binary" = "Genderqueer/NB",
+  "Agender" = "Agender",
+  "Genderfluid" = "Genderfluid",
+  "Questioning &/or figuring it out" = "Questioning",
+  "Not cisgender, but I don't identify with &/or like labels" = "Not cis/no labels",
+  "Prefer to self-identify:" = "Self-identify",
+  "Transgender" = "Transgender"
+)
+
+# Function to convert Gender string to shorthand display name
+convert_to_display_name <- function(gender_string, component_map) {
+  # Handle the component with internal comma using placeholder
+  temp <- str_replace_all(
+    gender_string,
+    fixed("Not cisgender, but I don't identify with &/or like labels"),
+    "###NOTCIS###"
+  )
+  
+  # Split by comma
+  components <- str_split(temp, ",")[[1]] %>% str_trim()
+  
+  # Restore full component name
+  components <- str_replace_all(components, "###NOTCIS###", "Not cisgender, but I don't identify with &/or like labels")
+  
+  # Map each component to shorthand
+  shorthands <- sapply(components, function(comp) {
+    if (comp %in% names(component_map)) {
+      return(component_map[comp])
+    } else {
+      return(comp)  # Keep original if no mapping
+    }
+  }, USE.NAMES = FALSE)
+  
+  # Join with " + "
+  paste(shorthands, collapse = " + ")
+}
+
+# Clean data
+data <- data %>%
+  # Remove "I don't understand the question" from combinations
+  # This preserves people who selected it PLUS other identities
+  mutate(
+    Gender = str_remove_all(Gender, "I don't understand the question,"),
+    Gender = str_remove_all(Gender, ",I don't understand the question"),
+    Gender = str_replace_all(Gender, ",,", ","),
+    Gender = str_remove(Gender, "^,"),
+    Gender = str_remove(Gender, ",$"),
+    Gender = str_trim(Gender)
+  ) %>%
+  # Reclassify "Prefer to self-identify:" based on gender_cat
+  mutate(
+    Gender = case_when(
+      # If ONLY self-identify
+      Gender == "Prefer to self-identify:" & gender_cat == "Woman" ~ "Female &/or Feminine &/or Woman",
+      Gender == "Prefer to self-identify:" & gender_cat == "Man" ~ "Male &/or Masculine &/or Man",
+      Gender == "Prefer to self-identify:" & gender_cat == "Non-binary, Trans, or Other Gender Identity" ~ "Prefer to self-identify:",
+      Gender == "Prefer to self-identify:" & is.na(gender_cat) ~ NA_character_,
+      
+      # If self-identify + others, Woman
+      str_detect(Gender, "Prefer to self-identify:") & gender_cat == "Woman" ~ 
+        if_else(
+          str_detect(Gender, "Female &/or Feminine &/or Woman"),
+          str_remove_all(Gender, ",?Prefer to self-identify:"),
+          str_replace_all(Gender, "Prefer to self-identify:", "Female &/or Feminine &/or Woman")
+        ),
+      
+      # If self-identify + others, Man
+      str_detect(Gender, "Prefer to self-identify:") & gender_cat == "Man" ~ 
+        if_else(
+          str_detect(Gender, "Male &/or Masculine &/or Man"),
+          str_remove_all(Gender, ",?Prefer to self-identify:"),
+          str_replace_all(Gender, "Prefer to self-identify:", "Male &/or Masculine &/or Man")
+        ),
+      
+      # Non-binary/Trans/Other
+      str_detect(Gender, "Prefer to self-identify:") & gender_cat == "Non-binary, Trans, or Other Gender Identity" ~ Gender,
+      
+      # NA gender_cat
+      str_detect(Gender, "Prefer to self-identify:") & is.na(gender_cat) ~ NA_character_,
+      
+      TRUE ~ Gender
+    )
+  ) %>%
+  # Final cleanup
+  mutate(
+    Gender = str_replace_all(Gender, ",,", ","),
+    Gender = str_remove(Gender, "^,"),
+    Gender = str_remove(Gender, ",$"),
+    Gender = str_trim(Gender)
+  )
+
+# Filter valid data
+# Only exclude people whose ONLY answer was "I don't understand the question"
+# People who selected it alongside other identities are preserved
+valid_data <- data %>%
+  filter(!is.na(Gender)) %>%
+  filter(!str_detect(Gender, "Prefer not to respond")) %>%
+  filter(Gender != "I don't understand the question") %>%
+  filter(Gender != "")
+
+# STEP 1: Calculate ALL combinations FIRST (before any n>=10 filtering)
+all_combinations <- valid_data %>%
+  count(Gender, name = "count") %>%
+  mutate(
+    display_name = map_chr(Gender, ~convert_to_display_name(., component_map)),
+    num_identities = str_count(Gender, ",") + 1
+  )
+
+# STEP 2: Create histogram data with 3+ category
+histogram_data <- all_combinations %>%
+  mutate(
+    identity_group = case_when(
+      num_identities == 1 ~ "1",
+      num_identities == 2 ~ "2",
+      num_identities >= 3 ~ "3+"
+    )
+  ) %>%
+  group_by(identity_group) %>%
+  summarise(n = sum(count), .groups = "drop") %>%
+  mutate(
+    label_text = paste0("n=", n),
+    color_group = case_when(
+      identity_group == "1" ~ "#2E7D32",
+      identity_group == "2" ~ "#F57C00",
+      identity_group == "3+" ~ "#6A1B9A"
+    ),
+    identity_group = factor(identity_group, levels = c("1", "2", "3+"))
+  )
+
+# STEP 3: Filter for individual plots (n >= 10 only)
+combination_counts <- all_combinations %>%
+  filter(count >= 10) %>%
+  arrange(desc(count))
+
+# Panel A: Distribution by Number of Identities (with 3+ combined)
+p1 <- ggplot(histogram_data, aes(x = identity_group, y = n, fill = color_group)) +
+  geom_bar(stat = "identity", alpha = 0.8) +
+  geom_text(aes(label = label_text), vjust = -0.5, size = 6) +
+  scale_fill_identity() +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.15))) +
+  labs(
+    title = "A. Distribution by Number of Identities",
+    x = "Number of Gender Identities",
+    y = "Number of Students"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(size = 16, face = "bold"),
+    axis.title = element_text(size = 14),
+    axis.text = element_text(size = 14)
+  )
+
+# Panel B: Single Identity (n >= 10)
+single_identity_data <- combination_counts %>%
+  filter(num_identities == 1) %>%
+  mutate(display_name = fct_reorder(display_name, count))
+
+p2 <- ggplot(single_identity_data, aes(x = display_name, y = count)) +
+  geom_bar(stat = "identity", fill = "#2E7D32", alpha = 0.8) +
+  geom_text(aes(label = count), hjust = -0.1, size = 5) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.15))) +
+  coord_flip() +
+  labs(
+    title = "B. Single Identity",
+    x = NULL,
+    y = "Number of Students"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(size = 16, face = "bold"),
+    axis.title = element_text(size = 14),
+    axis.text = element_text(size = 14)
+  )
+
+# Panel C: Dual Identity (n >= 10)
+dual_identity_data <- combination_counts %>%
+  filter(num_identities == 2) %>%
+  mutate(display_name = fct_reorder(display_name, count))
+
+p3 <- ggplot(dual_identity_data, aes(x = display_name, y = count)) +
+  geom_bar(stat = "identity", fill = "#F57C00", alpha = 0.8) +
+  geom_text(aes(label = count), hjust = -0.1, size = 5) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.15))) +
+  coord_flip() +
+  labs(
+    title = "C. Dual Identity",
+    x = NULL,
+    y = "Number of Students"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(size = 16, face = "bold"),
+    axis.title = element_text(size = 14),
+    axis.text = element_text(size = 14)
+  )
+
+# Combine into three-panel layout
+three_panel <- p1 / (p2 | p3)
+
+ggsave("three_panel_gender_SCALABLE.png", three_panel, 
+       width = 18, height = 10, dpi = 300, bg = "white")
+
+print(three_panel)
+
+cat("\nSummary:\n")
+cat("Total students with valid gender data:", nrow(valid_data), "\n")
+cat("Students with 1 identity:", histogram_data$n[histogram_data$identity_group == "1"], "\n")
+cat("Students with 2 identities:", histogram_data$n[histogram_data$identity_group == "2"], "\n")
+cat("Students with 3+ identities:", histogram_data$n[histogram_data$identity_group == "3+"], "\n")
+```
+```{r}
+# Create anonymized table with <10 masking for gender identities
+anonymized_gender_table <- all_combinations %>%
+  arrange(desc(count), display_name) %>%
+  mutate(
+    count_display = ifelse(count < 10, "<10", as.character(count))
+  ) %>%
+  select(
+    `Identity/Identities selected` = display_name,
+    count = count_display
+  )
+
+# Print the table
+cat("\nANONYMIZED GENDER IDENTITY COMBINATIONS TABLE:\n")
+print(anonymized_gender_table, n = Inf)
+
+# Save to CSV
+write.csv(anonymized_gender_table, "anonymized_gender_identities.csv", row.names = FALSE)
+
+
+
+# Summary statistics
+cat("\n==========================================\n")
+cat("SUMMARY:\n")
+cat("==========================================\n")
+cat("Total unique gender identity combinations:", nrow(anonymized_gender_table), "\n")
+cat("Combinations with n >= 10:", sum(all_combinations$count >= 10), "\n")
+cat("Combinations with n < 10:", sum(all_combinations$count < 10), "\n")
+cat("Total students:", sum(all_combinations$count), "\n")
+
+# Breakdown by number of identities
+cat("\nBreakdown by number of identities:\n")
+identity_breakdown <- all_combinations %>%
+  group_by(num_identities) %>%
+  summarise(
+    n_combinations = n(),
+    n_students = sum(count),
+    n_masked = sum(count < 10),
+    .groups = "drop"
+  )
+print(identity_breakdown)
+```
+
+
+
+
+```{r Demographic table}
+
+# GENERATE DEMOGRAPHIC TABLE: FIRST-GEN STATUS, GENDER, RACE
+
+
+library(dplyr)
+library(readr)
+library(knitr)
+library(kableExtra)
+
+# Load the dataset
+data_final <- read_csv("../Data/data_final_disagg.csv")
+
+# Function to create demographic breakdown table in specified order
+create_demographic_table_ordered <- function(data) {
+  
+  total_n <- nrow(data)
+  
+
+  # FIRST-GENERATION STATUS (First)
+
+  
+  # First-gen analysis
+  firstgen_stats <- data %>%
+    filter(!is.na(FirstGen)) %>%
+    group_by(FirstGen) %>%
+    summarize(count = n(), .groups = "drop") %>%
+    arrange(FirstGen) %>%
+    mutate(
+      Group = FirstGen,
+      Weighted_Sum = count,
+      Weighted_Pct = round((count / total_n) * 100, 2)
+    ) %>%
+    select(Group, Weighted_Sum, Weighted_Pct)
+  
+  # Calculate no response for FirstGen
+  firstgen_no_response <- sum(is.na(data$FirstGen))
+  if (firstgen_no_response > 0) {
+    firstgen_stats <- rbind(firstgen_stats, data.frame(
+      Group = "No Response/Missing",
+      Weighted_Sum = firstgen_no_response,
+      Weighted_Pct = round((firstgen_no_response / total_n) * 100, 2)
+    ))
+  }
+
+  
+  # GENDER ANALYSIS (Second)
+
+  
+  # Calculate gender statistics
+  gender_stats <- data %>%
+    filter(!is.na(gender_cat)) %>%
+    group_by(gender_cat) %>%
+    summarize(count = n(), .groups = "drop") %>%
+    arrange(gender_cat) %>%
+    mutate(
+      # Rename "Non-binary, Trans, or Other Gender Identity" to "Gender Spectrum"
+      Group = case_when(
+        gender_cat == "Non-binary, Trans, or Other Gender Identity" ~ "Gender Spectrum",
+        TRUE ~ gender_cat
+      ),
+      Weighted_Sum = count,
+      Weighted_Pct = round((count / total_n) * 100, 2)
+    ) %>%
+    select(Group, Weighted_Sum, Weighted_Pct)
+  
+  # Calculate no response for gender
+  gender_no_response <- sum(is.na(data$gender_cat))
+  if (gender_no_response > 0) {
+    gender_stats <- rbind(gender_stats, data.frame(
+      Group = "No Response/Missing",
+      Weighted_Sum = gender_no_response,
+      Weighted_Pct = round((gender_no_response / total_n) * 100, 2)
+    ))
+  }
+  
+
+  # RACE/ETHNICITY ANALYSIS (Third)
+
+  
+  # Calculate race statistics using the new race_category_final column
+  race_stats <- data %>%
+    filter(!is.na(race_category_final)) %>%
+    group_by(race_category_final) %>%
+    summarize(count = n(), .groups = "drop") %>%
+    arrange(race_category_final) %>%
+    mutate(
+      Group = race_category_final,
+      Weighted_Sum = count,
+      Weighted_Pct = round((count / total_n) * 100, 2)
+    ) %>%
+    select(Group, Weighted_Sum, Weighted_Pct)
+  
+  # Calculate no response for race
+  race_no_response <- sum(is.na(data$race_category_final))
+  if (race_no_response > 0) {
+    race_stats <- rbind(race_stats, data.frame(
+      Group = "No Response/Missing",
+      Weighted_Sum = race_no_response,
+      Weighted_Pct = round((race_no_response / total_n) * 100, 2)
+    ))
+  }
+  
+
+  # COMBINE ALL DATA IN SPECIFIED ORDER
+
+  
+  # Add category labels
+  firstgen_stats$Category <- "First Generation Status"
+  gender_stats$Category <- "Gender"
+  race_stats$Category <- "Race/Ethnicity"
+  
+  # Combine all sections in the specified order: First-Gen, Gender, Race
+  combined_table <- rbind(
+    firstgen_stats[,c("Category", "Group", "Weighted_Sum", "Weighted_Pct")],
+    gender_stats[,c("Category", "Group", "Weighted_Sum", "Weighted_Pct")],
+    race_stats[,c("Category", "Group", "Weighted_Sum", "Weighted_Pct")]
+  )
+  
+  # Add overall total row
+  total_row <- data.frame(
+    Category = "TOTAL",
+    Group = "All Participants",
+    Weighted_Sum = total_n,
+    Weighted_Pct = 100.0
+  )
+  
+  combined_table <- rbind(combined_table, total_row)
+  
+  return(combined_table)
+}
+
+# Create simple HTML table with consistent formatting
+create_simple_table_ordered <- function(table_data) {
+  
+  # Keep only the columns we want
+  simple_table <- table_data %>%
+    mutate(
+      Count = round(Weighted_Sum, 0),
+      Percent = paste0(Weighted_Pct, "%")
+    ) %>%
+    select(Group, Count, Percent)
+  
+  # Find row indices for groupings
+  firstgen_rows <- which(table_data$Category == "First Generation Status")
+  gender_rows <- which(table_data$Category == "Gender")
+  race_rows <- which(table_data$Category == "Race/Ethnicity")
+  total_row <- which(table_data$Category == "TOTAL")
+  
+  # Create the HTML table
+  html_table <- simple_table %>%
+    kable(
+      format = "html",
+      col.names = c("Group", "Count", "Percentage"),
+      caption = "Demographic Characteristics",
+      align = c("l", "c", "c"),
+      table.attr = 'style="width: auto; table-layout: fixed;"'
+    ) %>%
+    kable_styling(
+      bootstrap_options = c("striped", "hover", "condensed"),
+      full_width = FALSE,
+      font_size = 12
+    ) %>%
+    column_spec(1, width = "18em", extra_css = "text-align: left; padding-left: 8px;") %>%
+    column_spec(2, width = "4em", extra_css = "text-align: center;") %>%
+    column_spec(3, width = "5em", extra_css = "text-align: center;") %>%
+    # Group headers in the specified order
+    pack_rows("First Generation Status", min(firstgen_rows), max(firstgen_rows), 
+              label_row_css = "background-color: #666666; color: white; font-weight: bold;") %>%
+    pack_rows("Gender", min(gender_rows), max(gender_rows), 
+              label_row_css = "background-color: #666666; color: white; font-weight: bold;") %>%
+    pack_rows("Race/Ethnicity", min(race_rows), max(race_rows), 
+              label_row_css = "background-color: #666666; color: white; font-weight: bold;") %>%
+    # Style total row
+    row_spec(total_row, bold = TRUE, background = "#e8f4fd") %>%
+    # Add footnote
+    footnote(
+      general = c(
+        "Race/ethnicity categories based on disaggregated analysis of multiple identity selections."
+      ),
+      general_title = "Notes:",
+      footnote_as_chunk = TRUE
+    )
+  
+  return(html_table)
+}
+
+# Generate the demographic table
+cat("Generating demographic table...\n")
+demographic_table_ordered <- create_demographic_table_ordered(data_final)
+
+# Print summary to console
+cat("\n=== DEMOGRAPHIC SUMMARY ===\n")
+cat("Total participants:", nrow(data_final), "\n\n")
+
+cat("First-Generation Status:\n")
+firstgen_subset <- demographic_table_ordered[demographic_table_ordered$Category == "First Generation Status", ]
+for(i in 1:nrow(firstgen_subset)) {
+  cat(sprintf("  %-35s: %5d (%5.1f%%)\n", 
+              firstgen_subset$Group[i], 
+              firstgen_subset$Weighted_Sum[i], 
+              firstgen_subset$Weighted_Pct[i]))
+}
+
+cat("\nGender Distribution:\n")
+gender_subset <- demographic_table_ordered[demographic_table_ordered$Category == "Gender", ]
+for(i in 1:nrow(gender_subset)) {
+  cat(sprintf("  %-35s: %5d (%5.1f%%)\n", 
+              gender_subset$Group[i], 
+              gender_subset$Weighted_Sum[i], 
+              gender_subset$Weighted_Pct[i]))
+}
+
+cat("\nRace/Ethnicity Distribution:\n")
+race_subset <- demographic_table_ordered[demographic_table_ordered$Category == "Race/Ethnicity", ]
+for(i in 1:nrow(race_subset)) {
+  cat(sprintf("  %-35s: %5d (%5.1f%%)\n", 
+              race_subset$Group[i], 
+              race_subset$Weighted_Sum[i], 
+              race_subset$Weighted_Pct[i]))
+}
+
+# Generate and display the formatted table
+formatted_table_ordered <- create_simple_table_ordered(demographic_table_ordered)
+print(formatted_table_ordered)
+
+# Save as HTML file
+if (!dir.exists("../Results")) {
+  dir.create("../Results", recursive = TRUE)
+}
+
+if (!dir.exists("../Figures")) {
+  dir.create("../Figures", recursive = TRUE)
+}
+
+writeLines(as.character(formatted_table_ordered), "../Results/demographic_table_ordered.html")
+
+# Save as CSV for easy reference
+write.csv(demographic_table_ordered, "../Results/demographic_breakdown_ordered.csv", row.names = FALSE)
+
+# Save as PNG image
+library(webshot)
+
+# Check if webshot is available, if not install phantomjs
+if (!webshot::is_phantomjs_installed()) {
+  webshot::install_phantomjs()
+}
+
+# Create a temporary HTML file with just the table
+temp_html <- paste0(
+  "<!DOCTYPE html>",
+  "<html><head>",
+  "<style>",
+  "body { font-family: Arial, sans-serif; margin: 20px; }",
+  "table { border-collapse: collapse; margin: 0 auto; }",
+  "th, td { padding: 8px 12px; text-align: left; border: 1px solid #ddd; }",
+  "th { background-color: #f2f2f2; font-weight: bold; }",
+  ".pack-rows { background-color: #f7f7f7; font-weight: bold; }",
+  "</style>",
+  "</head><body>",
+  as.character(formatted_table_ordered),
+  "</body></html>"
+)
+
+# Write temp HTML file
+temp_html_file <- "../Figures/temp_demographic_table_ordered.html"
+writeLines(temp_html, temp_html_file)
+
+# Convert to PNG
+webshot::webshot(
+  url = temp_html_file,
+  file = "../Figures/demographic_table_ordered.png",
+  vwidth = 800,
+  vheight = 800,
+  zoom = 2
+)
+
+# Remove temp HTML file
+file.remove(temp_html_file)
+
+cat("\n=== TABLE GENERATION COMPLETE ===\n")
+cat("HTML table saved as: ../Results/demographic_table_ordered.html\n")
+cat("CSV data saved as: ../Results/demographic_breakdown_ordered.csv\n")
+cat("PNG image saved as: ../Figures/demographic_table_ordered.png\n")
+```
+
+
+```{r Anxiety outcome: Class and Institution level effects}
+# Multilevel Model Level Testing for Anxiety Predicting from Identity
+# Tests whether class and/or institution level effects are needed
+
+library(lme4)
+library(lmerTest)
+library(dplyr)
+
+# Read data
+data <- read.csv("../Data/data_final_disagg.csv")
+
+# Prepare data - remove missing values for anxiety and key predictors
+df_clean <- data %>%
+  filter(!is.na(anxiety), !is.na(FirstGen), !is.na(Class), !is.na(Institution))
+
+cat("================================================================================\n")
+cat("MULTILEVEL MODEL DIAGNOSTICS: Testing for Class and Institution Effects\n")
+cat("================================================================================\n")
+cat(sprintf("\nSample size: %d observations\n", nrow(df_clean)))
+cat(sprintf("Number of classes: %d\n", length(unique(df_clean$Class))))
+cat(sprintf("Number of institutions: %d\n", length(unique(df_clean$Institution))))
+cat("\n")
+
+# Function to fit and compare models
+fit_and_compare_models <- function(df, predictor_formula, model_name) {
+  
+  cat("\n================================================================================\n")
+  cat(sprintf("MODEL TESTING: %s predicting Anxiety\n", model_name))
+  cat("================================================================================\n")
+  
+  results <- list()
+  
+  # Model 1: Fixed effects only (no random effects)
+  cat("\n[1] Baseline model (no random effects)...\n")
+  formula_fixed <- as.formula(paste("anxiety ~", predictor_formula))
+  
+  tryCatch({
+    model_fixed <- lm(formula_fixed, data = df)
+    aic_fixed <- AIC(model_fixed)
+    bic_fixed <- BIC(model_fixed)
+    loglik_fixed <- logLik(model_fixed)
+    
+    results$fixed <- list(
+      model = model_fixed,
+      aic = aic_fixed,
+      bic = bic_fixed,
+      loglik = as.numeric(loglik_fixed)
+    )
+    cat(sprintf("   AIC: %.2f, BIC: %.2f\n", aic_fixed, bic_fixed))
+  }, error = function(e) {
+    cat(sprintf("   Error: %s\n", e$message))
+    results$fixed <- NULL
+  })
+  
+  # Model 2: Random intercept for Class only
+  cat("\n[2] Random intercept for Class...\n")
+  formula_class <- as.formula(paste("anxiety ~", predictor_formula, "+ (1|Class)"))
+  
+  tryCatch({
+    model_class <- lmer(formula_class, data = df, REML = TRUE)
+    aic_class <- AIC(model_class)
+    bic_class <- BIC(model_class)
+    loglik_class <- logLik(model_class)
+    var_class <- as.data.frame(VarCorr(model_class))$vcov[1]
+    
+    results$class <- list(
+      model = model_class,
+      aic = aic_class,
+      bic = bic_class,
+      loglik = as.numeric(loglik_class),
+      class_variance = var_class
+    )
+    cat(sprintf("   AIC: %.2f, BIC: %.2f\n", aic_class, bic_class))
+    cat(sprintf("   Class variance: %.4f\n", var_class))
+  }, error = function(e) {
+    cat(sprintf("   Error: %s\n", e$message))
+    results$class <- NULL
+  })
+  
+  # Model 3: Random intercept for Institution only
+  cat("\n[3] Random intercept for Institution...\n")
+  formula_inst <- as.formula(paste("anxiety ~", predictor_formula, "+ (1|Institution)"))
+  
+  tryCatch({
+    model_inst <- lmer(formula_inst, data = df, REML = TRUE)
+    aic_inst <- AIC(model_inst)
+    bic_inst <- BIC(model_inst)
+    loglik_inst <- logLik(model_inst)
+    var_inst <- as.data.frame(VarCorr(model_inst))$vcov[1]
+    
+    results$inst <- list(
+      model = model_inst,
+      aic = aic_inst,
+      bic = bic_inst,
+      loglik = as.numeric(loglik_inst),
+      inst_variance = var_inst
+    )
+    cat(sprintf("   AIC: %.2f, BIC: %.2f\n", aic_inst, bic_inst))
+    cat(sprintf("   Institution variance: %.4f\n", var_inst))
+  }, error = function(e) {
+    cat(sprintf("   Error: %s\n", e$message))
+    results$inst <- NULL
+  })
+  
+  # Model 4: Random intercepts for both Class and Institution (nested)
+  cat("\n[4] Random intercepts for Class nested in Institution...\n")
+  formula_nested <- as.formula(paste("anxiety ~", predictor_formula, "+ (1|Institution/Class)"))
+  
+  tryCatch({
+    model_nested <- lmer(formula_nested, data = df, REML = TRUE)
+    aic_nested <- AIC(model_nested)
+    bic_nested <- BIC(model_nested)
+    loglik_nested <- logLik(model_nested)
+    var_components <- as.data.frame(VarCorr(model_nested))
+    
+    results$nested <- list(
+      model = model_nested,
+      aic = aic_nested,
+      bic = bic_nested,
+      loglik = as.numeric(loglik_nested),
+      inst_variance = var_components$vcov[1],
+      class_variance = var_components$vcov[2]
+    )
+    cat(sprintf("   AIC: %.2f, BIC: %.2f\n", aic_nested, bic_nested))
+    cat(sprintf("   Institution variance: %.4f\n", var_components$vcov[1]))
+    cat(sprintf("   Class:Institution variance: %.4f\n", var_components$vcov[2]))
+  }, error = function(e) {
+    cat(sprintf("   Error: %s\n", e$message))
+    results$nested <- NULL
+  })
+  
+  # Model 5: Random intercepts for both Class and Institution (crossed)
+  cat("\n[5] Random intercepts for Class and Institution (crossed)...\n")
+  formula_crossed <- as.formula(paste("anxiety ~", predictor_formula, "+ (1|Institution) + (1|Class)"))
+  
+  tryCatch({
+    model_crossed <- lmer(formula_crossed, data = df, REML = TRUE)
+    aic_crossed <- AIC(model_crossed)
+    bic_crossed <- BIC(model_crossed)
+    loglik_crossed <- logLik(model_crossed)
+    var_components <- as.data.frame(VarCorr(model_crossed))
+    
+    results$crossed <- list(
+      model = model_crossed,
+      aic = aic_crossed,
+      bic = bic_crossed,
+      loglik = as.numeric(loglik_crossed),
+      inst_variance = var_components$vcov[1],
+      class_variance = var_components$vcov[2]
+    )
+    cat(sprintf("   AIC: %.2f, BIC: %.2f\n", aic_crossed, bic_crossed))
+    cat(sprintf("   Institution variance: %.4f\n", var_components$vcov[1]))
+    cat(sprintf("   Class variance: %.4f\n", var_components$vcov[2]))
+  }, error = function(e) {
+    cat(sprintf("   Error: %s\n", e$message))
+    results$crossed <- NULL
+  })
+  
+  # Summary comparison table
+  cat("\n\n--- MODEL COMPARISON SUMMARY ---\n")
+  comparison <- data.frame(
+    Model = character(),
+    AIC = numeric(),
+    BIC = numeric(),
+    LogLik = numeric(),
+    stringsAsFactors = FALSE
+  )
+  
+  if (!is.null(results$fixed)) {
+    comparison <- rbind(comparison, data.frame(
+      Model = "Fixed only",
+      AIC = results$fixed$aic,
+      BIC = results$fixed$bic,
+      LogLik = results$fixed$loglik
+    ))
+  }
+  if (!is.null(results$class)) {
+    comparison <- rbind(comparison, data.frame(
+      Model = "Class only",
+      AIC = results$class$aic,
+      BIC = results$class$bic,
+      LogLik = results$class$loglik
+    ))
+  }
+  if (!is.null(results$inst)) {
+    comparison <- rbind(comparison, data.frame(
+      Model = "Institution only",
+      AIC = results$inst$aic,
+      BIC = results$inst$bic,
+      LogLik = results$inst$loglik
+    ))
+  }
+  if (!is.null(results$nested)) {
+    comparison <- rbind(comparison, data.frame(
+      Model = "Nested (Inst/Class)",
+      AIC = results$nested$aic,
+      BIC = results$nested$bic,
+      LogLik = results$nested$loglik
+    ))
+  }
+  if (!is.null(results$crossed)) {
+    comparison <- rbind(comparison, data.frame(
+      Model = "Crossed (Inst + Class)",
+      AIC = results$crossed$aic,
+      BIC = results$crossed$bic,
+      LogLik = results$crossed$loglik
+    ))
+  }
+  
+  comparison$Delta_AIC <- comparison$AIC - min(comparison$AIC)
+  comparison$Delta_BIC <- comparison$BIC - min(comparison$BIC)
+  
+  print(comparison)
+  
+  cat("\n--- RECOMMENDATION ---\n")
+  best_aic <- comparison$Model[which.min(comparison$AIC)]
+  best_bic <- comparison$Model[which.min(comparison$BIC)]
+  cat(sprintf("Best model by AIC: %s\n", best_aic))
+  cat(sprintf("Best model by BIC: %s\n", best_bic))
+  
+  if (best_aic == best_bic) {
+    cat(sprintf("\nBoth criteria agree: Use %s\n", best_aic))
+  } else {
+    cat("\nAIC and BIC disagree. AIC favors complexity; BIC favors parsimony.\n")
+    cat("Consider substantive theory and model interpretability.\n")
+  }
+  
+  return(results)
+}
+
+# Prepare race/ethnicity categories as in the plotting code
+df_clean <- df_clean %>%
+  mutate(
+    race_category = case_when(
+      race_category_final == "Indigenous + Indigenous Multiracial" ~ "Indigenous",
+      race_category_final == "Middle Eastern and North African" ~ "MENA",
+      race_category_final == "Other Multiracial PEER" ~ "Multiracial_PEER",
+      TRUE ~ race_category_final
+    )
+  )
+
+# Prepare gender categories as in the plotting code
+df_clean <- df_clean %>%
+  mutate(
+    gender_category = case_when(
+      gender_cat == "Woman" ~ "Women",
+      gender_cat == "Man" ~ "Men",
+      gender_cat == "Non-binary, Trans, or Other Gender Identity" ~ "Queer_Genders",
+      TRUE ~ gender_cat
+    )
+  )
+
+# Model 1: Race/Ethnicity predicting anxiety (using categorical variable)
+cat("\n\n")
+df_race <- df_clean %>% filter(!is.na(race_category), race_category != "NA")
+race_formula <- "race_category"
+results_race <- fit_and_compare_models(df_race, race_formula, "Race/Ethnicity")
+
+# Model 2: Gender predicting anxiety (using categorical variable)
+cat("\n\n")
+df_gender <- df_clean %>% filter(!is.na(gender_category))
+gender_formula <- "gender_category"
+results_gender <- fit_and_compare_models(df_gender, gender_formula, "Gender")
+
+# Model 3: First generation status predicting anxiety
+cat("\n\n")
+df_firstgen <- df_clean %>% filter(!is.na(FirstGen))
+firstgen_formula <- "FirstGen"
+results_firstgen <- fit_and_compare_models(df_firstgen, firstgen_formula, "First Generation Status")
+
+cat("\n\n================================================================================\n")
+cat("ANALYSIS COMPLETE\n")
+cat("================================================================================\n")
+cat("\nNOTE: Models use categorical predictors matching the identity categories\n")
+cat("from the visualization code (race_category_final and gender_cat).\n")
+```
+
+
+
+```{r Mean anxiety using Grand Means}
+library(tidyverse)
+library(patchwork)
+
+# Read data
+data <- read.csv("../Data/data_final_disagg.csv")
+
+# Define color palettes
+race_colors <- c(
+  "Asian" = "#1b9e77",
+  "Asian-White" = "#666666",
+  "Black" = "#e7298a",
+  "Indigenous" = "#66a61e",
+  "Latine" = "#d95f02",
+  "Latine-White" = "#e6ab02",
+  "MENA" = "#e6ab02",
+  "Multiracial PEER" = "#a6761d",
+  "White" = "#7570b3"
+)
+
+gender_colors <- c(
+  "Women" = "#1f77b4", 
+  "Men" = "#ff7f0e", 
+  "Individuals with Queer Genders\nand/or Intersex" = "#2ca02c"
+)
+
+firstgen_colors <- c(
+  "First Generation" = "#66c2a5",
+  "Continuing Generation" = "#fc8d62"
+)
+
+# Prepare data
+analysis_data <- data %>%
+  filter(!is.na(Emotions_4), !is.na(anxiety))
+
+# Calculate overall mean for reference line
+overall_mean <- mean(analysis_data$Emotions_4, na.rm = TRUE)
+
+# Calculate means and confidence intervals
+calc_means <- function(data, group_var) {
+  data %>%
+    group_by(!!sym(group_var)) %>%
+    summarise(
+      mean_anxiety = mean(Emotions_4, na.rm = TRUE),
+      sd_anxiety = sd(Emotions_4, na.rm = TRUE),
+      n = n(),
+      .groups = 'drop'
+    ) %>%
+    mutate(
+      se = sd_anxiety / sqrt(n),
+      ci_lower = mean_anxiety - 1.96 * se,
+      ci_upper = mean_anxiety + 1.96 * se
+    ) %>%
+    filter(n >= 10)
+}
+
+# Race/Ethnicity means
+race_means <- calc_means(analysis_data, "race_category_final") %>%
+  filter(!is.na(race_category_final), race_category_final != "NA") %>%
+  rename(category = race_category_final) %>%
+  mutate(
+    category = case_when(
+      category == "Indigenous + Indigenous Multiracial" ~ "Indigenous",
+      category == "Middle Eastern and North African" ~ "MENA",
+      category == "Other Multiracial PEER" ~ "Multiracial PEER",
+      TRUE ~ category
+    ),
+    type = "Race/Ethnicity",
+    # Recalculate significance after category changes
+    z_score = (mean_anxiety - overall_mean) / se,
+    p_value = 2 * (1 - pnorm(abs(z_score))),
+    significant = p_value < 0.05
+  )
+
+# Gender means
+gender_means <- calc_means(analysis_data, "gender_cat") %>%
+  filter(!is.na(gender_cat)) %>%
+  rename(category = gender_cat) %>%
+  mutate(
+    category = case_when(
+      category == "Woman" ~ "Women",
+      category == "Man" ~ "Men",
+      category == "Non-binary, Trans, or Other Gender Identity" ~ "Individuals with Queer\nGenders and/or Intersex",
+      TRUE ~ category
+    ),
+    type = "Gender",
+    # Recalculate significance after category changes
+    z_score = (mean_anxiety - overall_mean) / se,
+    p_value = 2 * (1 - pnorm(abs(z_score))),
+    significant = p_value < 0.05
+  )
+
+# First-generation means
+firstgen_means <- calc_means(analysis_data, "FirstGen") %>%
+  filter(!is.na(FirstGen)) %>%
+  rename(category = FirstGen) %>%
+  mutate(
+    type = "First-Generation Status",
+    # Recalculate significance
+    z_score = (mean_anxiety - overall_mean) / se,
+    p_value = 2 * (1 - pnorm(abs(z_score))),
+    significant = p_value < 0.05
+  )
+
+# Race × First-intersection means
+intersection_means <- analysis_data %>%
+  filter(!is.na(race_category_final), race_category_final != "NA", !is.na(FirstGen)) %>%
+  mutate(
+    race_category_final = case_when(
+      race_category_final == "Indigenous + Indigenous Multiracial" ~ "Indigenous",
+      race_category_final == "Middle Eastern and North African" ~ "MENA",
+      race_category_final == "Other Multiracial PEER" ~ "Multiracial PEER",
+      TRUE ~ race_category_final
+    ),
+    intersection = paste(race_category_final, FirstGen, sep = " × ")
+  ) %>%
+  group_by(intersection, race_category_final, FirstGen) %>%
+  summarise(
+    mean_anxiety = mean(Emotions_4, na.rm = TRUE),
+    sd_anxiety = sd(Emotions_4, na.rm = TRUE),
+    n = n(),
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    se = sd_anxiety / sqrt(n),
+    ci_lower = mean_anxiety - 1.96 * se,
+    ci_upper = mean_anxiety + 1.96 * se,
+    z_score = (mean_anxiety - overall_mean) / se,
+    p_value = 2 * (1 - pnorm(abs(z_score))),
+    significant = p_value < 0.05
+  ) %>%
+  filter(n >= 10)
+
+# Create individual identity plots with MUCH LARGER text
+
+# First-Gen plot
+p_firstgen <- ggplot(firstgen_means, aes(x = reorder(category, mean_anxiety), y = mean_anxiety)) +
+  geom_hline(yintercept = overall_mean, linetype = "dashed", color = "gray50", linewidth = 1) +
+  geom_point(aes(color = category), size = 8) +
+  geom_errorbar(aes(ymin = ci_lower, ymax = ci_upper, color = category), 
+                width = 0.3, linewidth = 2) +
+  geom_text(aes(label = ifelse(significant, "*", ""), y = ci_upper, color = category), 
+            size = 17, hjust = -0.4, vjust = 0.7, fontface = "bold", show.legend = FALSE) +
+  geom_text(aes(label = paste0("n=", n), y = ci_upper), hjust = -0.6, vjust = 0.5, size = 8) +
+  scale_color_manual(values = firstgen_colors) +
+  coord_flip(xlim = c(0.5, nrow(firstgen_means) + 0.5), ylim = c(2.4, 3.6)) +
+  labs(title = "First-Generation Status", y = NULL, x = NULL) +
+  theme_minimal() +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(size = 26, face = "bold", hjust = 0.5),
+    axis.text.y = element_text(size = 24, face = "bold"),
+    axis.text.x = element_blank(),
+    panel.grid.major.y = element_blank(),
+    plot.margin = margin(10, 10, 5, 10)
+  ) +
+  annotate("text", x = Inf, y = 2.35, label = "A", 
+           size = 14, fontface = "bold", hjust = -0.5, vjust = 1)
+
+# Gender plot
+p_gender <- ggplot(gender_means, aes(x = reorder(category, mean_anxiety), y = mean_anxiety)) +
+  geom_hline(yintercept = overall_mean, linetype = "dashed", color = "gray50", linewidth = 1) +
+  geom_point(aes(color = category), size = 8) +
+  geom_errorbar(aes(ymin = ci_lower, ymax = ci_upper, color = category), 
+                width = 0.3, linewidth = 2) +
+  geom_text(aes(label = ifelse(significant, "*", ""), y = ci_upper, color = category), 
+            size = 17, hjust = -0.4, vjust = 0.7, fontface = "bold", show.legend = FALSE) +
+  geom_text(aes(label = paste0("n=", n), y = ci_upper), hjust = -0.6, vjust = 0.5, size = 8) +
+  scale_color_manual(values = gender_colors) +
+  coord_flip(xlim = c(0.5, nrow(gender_means) + 0.5), ylim = c(2.4, 3.6)) +
+  labs(title = "Gender", y = NULL, x = NULL) +
+  theme_minimal() +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(size = 26, face = "bold", hjust = 0.5),
+    axis.text.y = element_text(size = 24, face = "bold"),
+    axis.text.x = element_blank(),
+    panel.grid.major.y = element_blank(),
+    plot.margin = margin(10, 10, 5, 10)
+  ) +
+  annotate("text", x = Inf, y = 2.35, label = "B", 
+           size = 14, fontface = "bold", hjust = -0.5, vjust = 1)
+
+# Race/Ethnicity plot
+p_race <- ggplot(race_means, aes(x = reorder(category, mean_anxiety), y = mean_anxiety)) +
+  geom_hline(yintercept = overall_mean, linetype = "dashed", color = "gray50", linewidth = 1) +
+  geom_point(aes(color = category), size = 8) +
+  geom_errorbar(aes(ymin = ci_lower, ymax = ci_upper, color = category), 
+                width = 0.3, linewidth = 2) +
+  geom_text(aes(label = ifelse(significant, "*", ""), y = ci_upper, color = category), 
+            size = 17, hjust = -0.4, vjust = 0.7, fontface = "bold", show.legend = FALSE) +
+  geom_text(aes(label = paste0("n=", n), y = ci_upper), hjust = -0.6, vjust = 0.5, size = 8) +
+  scale_color_manual(values = race_colors) +
+  coord_flip(xlim = c(0.5, nrow(race_means) + 0.5), ylim = c(2.4, 3.6)) +
+  labs(title = "Race/Ethnicity", y = "Mean Anxiety Level", x = NULL) +
+  theme_minimal() +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(size = 26, face = "bold", hjust = 0.5),
+    axis.text.y = element_text(size = 24, face = "bold"),
+    axis.text.x = element_text(size = 22, face = "bold"),
+    axis.title.x = element_text(size = 24, face = "bold"),
+    panel.grid.major.y = element_blank(),
+    plot.margin = margin(10, 10, 10, 10)
+  ) +
+  annotate("text", x = Inf, y = 2.35, label = "C", 
+           size = 14, fontface = "bold", hjust = -0.5, vjust = 1)
+
+# Race × First-Gen intersection plot
+p_intersection <- ggplot(intersection_means, 
+                         aes(x = reorder(intersection, mean_anxiety), y = mean_anxiety)) +
+  geom_hline(yintercept = overall_mean, linetype = "dashed", color = "gray50", linewidth = 1) +
+  geom_point(aes(color = mean_anxiety), size = 8) +
+  geom_errorbar(aes(ymin = ci_lower, ymax = ci_upper, color = mean_anxiety), 
+                width = 0.3, linewidth = 2) +
+  geom_text(aes(label = ifelse(significant, "*", ""), y = ci_upper, color = mean_anxiety), 
+            size = 17, hjust = -0.4, vjust = 0.7, fontface = "bold", show.legend = FALSE) +
+  geom_text(aes(label = paste0("n=", n), y = ci_upper), hjust = -0.6, vjust = 0.5, size = 7) +
+  scale_color_gradient2(low = "#0000FF", mid = "#8B008B", high = "#FF0000", 
+                        midpoint = mean(intersection_means$mean_anxiety),
+                        name = "Anxiety Level") +
+  coord_flip(xlim = c(0.5, nrow(intersection_means) + 0.5), ylim = c(2.2, 4.3)) +
+  labs(title = "Race/Ethnicity × First-Generation", y = "Mean Anxiety Level", x = NULL) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(size = 26, face = "bold", hjust = 0.5),
+    axis.text.y = element_text(size = 22, face = "bold"),
+    axis.text.x = element_text(size = 22, face = "bold"),
+    axis.title.x = element_text(size = 24, face = "bold"),
+    panel.grid.major.y = element_blank(),
+    plot.margin = margin(10, 40, 10, 10),
+    legend.position = "none"
+  ) +
+  annotate("text", x = Inf, y = 1.95, label = "D", 
+           size = 14, fontface = "bold", hjust = -0.5, vjust = 1)
+
+# Combine plots
+left_side <- p_firstgen / p_gender / p_race + 
+  plot_layout(heights = c(1, 1.5, 3))
+
+combined_plot <- left_side | p_intersection + 
+  plot_layout(widths = c(2, 1))
+
+# Add overall title with larger text
+final_plot <- combined_plot + 
+  plot_annotation(
+    title = "Mean Anxiety Levels by Demographic Identity",
+    theme = theme(plot.title = element_text(size = 30, face = "bold", hjust = 0.5))
+  )
+
+# Display and save
+print(final_plot)
+
+ggsave("anxiety_plot_publication_ready.png", final_plot, 
+       width = 24, height = 18, dpi = 300, bg = "white")
+```
+
+```{r Marginal Means}
+ library(tidyverse)
+library(lme4)
+library(emmeans)
+library(broom.mixed)
+
+emm_options(pbkrtest.limit = 7000)
+
+# Read data
+data <- read.csv("../Data/data_final_disagg.csv")
+
+# Clean and prep data
+analysis_data <- data %>%
+  filter(!is.na(Emotions_4), !is.na(Class)) %>%
+  mutate(
+    race_category_final = case_when(
+      race_category_final == "Indigenous + Indigenous Multiracial" ~ "Indigenous",
+      race_category_final == "Middle Eastern and North African" ~ "MENA",
+      race_category_final == "Other Multiracial PEER" ~ "Multiracial PEER",
+      TRUE ~ race_category_final
+    ),
+    gender_cat = case_when(
+      gender_cat == "Woman" ~ "Women",
+      gender_cat == "Man" ~ "Men",
+      gender_cat == "Non-binary, Trans, or Other Gender Identity" ~ 
+        "Individuals with Queer\nGenders and/or Intersex",
+      TRUE ~ gender_cat
+    )
+  )
+
+# Helper function: compare raw vs marginal means
+compare_means <- function(var) {
+  
+  # Construct formula dynamically
+  form <- as.formula(paste("Emotions_4 ~", var, "+ (1 | Class)"))
+  
+  # Compute raw means
+  raw_means <- analysis_data %>%
+    group_by(.data[[var]]) %>%
+    summarise(
+      n = n(),
+      raw_mean = mean(Emotions_4, na.rm = TRUE),
+      sd = sd(Emotions_4, na.rm = TRUE),
+      se = sd / sqrt(n),
+      raw_lower = raw_mean - 1.96 * se,
+      raw_upper = raw_mean + 1.96 * se,
+      .groups = "drop"
+    ) %>%
+    rename(group = !!var)
+  
+  # Fit mixed model
+  model <- lmer(form, data = analysis_data)
+  
+  # Compute marginal means
+  emm <- emmeans(model, specs = var)
+  emm_df <- as.data.frame(emm) %>%
+    rename(
+      group = !!var,
+      marginal_mean = emmean,
+      marginal_lower = lower.CL,
+      marginal_upper = upper.CL
+    )
+  
+  # Combine
+  left_join(raw_means, emm_df, by = "group") %>%
+    mutate(variable = var)
+}
+
+# Apply for each demographic
+race_comp <- compare_means("race_category_final")
+gender_comp <- compare_means("gender_cat")
+firstgen_comp <- compare_means("FirstGen")
+
+# Intersection variable
+analysis_data <- analysis_data %>%
+  mutate(intersection = paste(race_category_final, FirstGen, sep = " × "))
+
+intersection_comp <- compare_means("intersection")
+
+# Combine all
+comparison_table <- bind_rows(
+  race_comp,
+  gender_comp,
+  firstgen_comp,
+  intersection_comp
+) %>%
+  select(variable, group, n, raw_mean, raw_lower, raw_upper,
+         marginal_mean, marginal_lower, marginal_upper) %>%
+  arrange(variable)
+
+# View or save
+print(comparison_table)
+write.csv(comparison_table, "../Results/marginal_vs_raw_means.csv", row.names = FALSE)
+
+```
+
+```{r Checking ICC for class}
+model <- lmer(Emotions_4 ~ FirstGen + (1 | Class), data = analysis_data)
+performance::icc(model)
+```
+
+
+```{r anxiety levels by identity marginal means}
+library(tidyverse)
+library(patchwork)
+library(lme4)
+library(emmeans)
+
+# Read data
+data <- read.csv("../Data/data_final_disagg.csv")
+
+# Define color palettes (matching sentence case labels)
+race_colors <- c(
+  "Asian" = "#7570b3",
+  "Asian-White" = "#666666",
+  "Black" = "#e7298a",
+  "Indigenous" = "#66a61e",
+  "Latine" = "#1b9e77",
+  "Latine-White" = "#a6761d",
+  "MENA" = "#e6ab02",
+  "Multiracial PEER" = "#1f78b4",
+  "White" = "#d95f02"
+)
+
+gender_colors <- c(
+  "Women" = "#1f77b4", 
+  "Men" = "#ff7f0e", 
+  "Individuals with queer\ngenders and/or intersex" = "#2ca02c"
+)
+
+firstgen_colors <- c(
+  "First generation" = "#66c2a5",
+  "Continuing generation" = "#fc8d62"
+)
+
+# Prepare data
+analysis_data <- data %>%
+  filter(!is.na(Emotions_4), !is.na(anxiety), !is.na(Class)) %>%
+  mutate(
+    race_category_final = case_when(
+      race_category_final == "Indigenous + Indigenous Multiracial" ~ "Indigenous",
+      race_category_final == "Middle Eastern and North African" ~ "MENA",
+      race_category_final == "Other Multiracial PEER" ~ "Multiracial PEER",
+      TRUE ~ race_category_final
+    ),
+    gender_cat = case_when(
+      gender_cat == "Woman" ~ "Women",
+      gender_cat == "Man" ~ "Men",
+      gender_cat == "Non-binary, Trans, or Other Gender Identity" ~ "Individuals with queer\ngenders and/or intersex",
+      TRUE ~ gender_cat
+    ),
+    FirstGen = case_when(
+      FirstGen == "First Generation" ~ "First generation",
+      FirstGen == "Continuing Generation" ~ "Continuing generation",
+      TRUE ~ FirstGen
+    )
+  )
+
+# Calculate overall mean
+overall_mean <- mean(analysis_data$Emotions_4, na.rm = TRUE)
+
+# Function to get marginal means with significance tests vs overall mean
+get_mlm_marginal_means_with_sig <- function(data, var_name, overall_mean, min_n = 10) {
+  
+  # Filter data
+  data_filtered <- data %>%
+    filter(!is.na(!!sym(var_name))) %>%
+    group_by(!!sym(var_name)) %>%
+    filter(n() >= min_n) %>%
+    ungroup()
+  
+  if(nrow(data_filtered) == 0) return(NULL)
+  
+  # Fit model
+  formula_str <- paste("Emotions_4 ~", var_name, "+ (1|Class)")
+  model <- lmer(as.formula(formula_str), data = data_filtered)
+  
+  # Get marginal means with CIs
+  emm <- emmeans(model, specs = var_name, lmer.df = "asymptotic")
+  means_df <- as.data.frame(summary(emm, infer = TRUE)) %>%
+    rename(category = 1, mean_anxiety = emmean, se = SE,
+           ci_lower = asymp.LCL, ci_upper = asymp.UCL)
+  
+  # Get sample sizes
+  sample_sizes <- data_filtered %>%
+    group_by(!!sym(var_name)) %>%
+    summarise(n = n()) %>%
+    rename(category = !!sym(var_name))
+  
+  # Test each group against overall mean
+  result <- means_df %>%
+    left_join(sample_sizes, by = "category") %>%
+    mutate(
+      deviation = mean_anxiety - overall_mean,
+      z_stat = deviation / se,
+      p_value = 2 * (1 - pnorm(abs(z_stat))),
+      sig_stars = case_when(
+        p_value < 0.001 ~ "***",
+        p_value < 0.01 ~ "**",
+        p_value < 0.05 ~ "*",
+        TRUE ~ ""
+      ),
+      significant = p_value < 0.05
+    )
+  
+  return(result)
+}
+
+# Get results for each identity category
+firstgen_data <- analysis_data %>%
+  filter(!is.na(FirstGen)) %>%
+  group_by(FirstGen) %>%
+  filter(n() >= 10) %>%
+  ungroup()
+firstgen_means <- get_mlm_marginal_means_with_sig(firstgen_data, "FirstGen", overall_mean)
+
+gender_data <- analysis_data %>%
+  filter(!is.na(gender_cat)) %>%
+  group_by(gender_cat) %>%
+  filter(n() >= 10) %>%
+  ungroup()
+gender_means <- get_mlm_marginal_means_with_sig(gender_data, "gender_cat", overall_mean)
+
+race_data <- analysis_data %>%
+  filter(!is.na(race_category_final), race_category_final != "NA") %>%
+  group_by(race_category_final) %>%
+  filter(n() >= 10) %>%
+  ungroup()
+race_means <- get_mlm_marginal_means_with_sig(race_data, "race_category_final", overall_mean)
+
+# Race × First-Gen
+intersection_data <- analysis_data %>%
+  filter(!is.na(race_category_final), race_category_final != "NA", !is.na(FirstGen)) %>%
+  mutate(intersection = paste(race_category_final, FirstGen, sep = " × ")) %>%
+  group_by(intersection) %>%
+  filter(n() >= 10) %>%
+  ungroup()
+intersection_means <- get_mlm_marginal_means_with_sig(intersection_data, "intersection", overall_mean)
+
+# Create plots
+
+# First-generation plot
+p_firstgen <- ggplot(firstgen_means, aes(x = reorder(category, mean_anxiety), y = mean_anxiety)) +
+  geom_hline(yintercept = overall_mean, linetype = "dashed", color = "gray50", linewidth = 1) +
+  geom_point(aes(color = category), size = 8) +
+  geom_errorbar(aes(ymin = ci_lower, ymax = ci_upper, color = category), 
+                width = 0.3, linewidth = 2) +
+  geom_text(aes(label = ifelse(significant, sig_stars, ""), y = ci_upper, color = category), 
+            size = 12, hjust = -0.3, vjust = 0.75, fontface = "bold", show.legend = FALSE) +
+  geom_text(aes(label = paste0("n=", n), y = ci_upper), hjust = -0.8, vjust = 0.5, size = 8) +
+  scale_color_manual(values = firstgen_colors) +
+  coord_flip(xlim = c(0.5, nrow(firstgen_means) + 0.5), ylim = c(2.4, 3.7)) +
+  labs(title = "A  First-generation status", y = NULL, x = NULL) +
+  theme_minimal() +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(size = 26, face = "bold", hjust = 0),
+    axis.text.y = element_text(size = 24, face = "bold"),
+    axis.text.x = element_blank(),
+    panel.grid.major.y = element_blank(),
+    plot.margin = margin(10, 30, 5, 10)
+  )
+
+# Gender plot
+p_gender <- ggplot(gender_means, aes(x = reorder(category, mean_anxiety), y = mean_anxiety)) +
+  geom_hline(yintercept = overall_mean, linetype = "dashed", color = "gray50", linewidth = 1) +
+  geom_point(aes(color = category), size = 8) +
+  geom_errorbar(aes(ymin = ci_lower, ymax = ci_upper, color = category), 
+                width = 0.3, linewidth = 2) +
+  geom_text(aes(label = ifelse(significant, sig_stars, ""), y = ci_upper, color = category), 
+            size = 12, hjust = -0.15, vjust = 0.75, fontface = "bold", show.legend = FALSE) +
+  geom_text(aes(label = paste0("n=", n), y = ci_upper), hjust = -0.8, vjust = 0.5, size = 8) +
+  scale_color_manual(values = gender_colors) +
+  coord_flip(xlim = c(0.5, nrow(gender_means) + 0.5), ylim = c(2.4, 3.7)) +
+  labs(title = "B  Gender", y = NULL, x = NULL) +
+  theme_minimal() +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(size = 26, face = "bold", hjust = 0),
+    axis.text.y = element_text(size = 24, face = "bold"),
+    axis.text.x = element_blank(),
+    panel.grid.major.y = element_blank(),
+    plot.margin = margin(10, 30, 5, 10)
+  )
+
+# Race/Ethnicity plot
+p_race <- ggplot(race_means, aes(x = reorder(category, mean_anxiety), y = mean_anxiety)) +
+  geom_hline(yintercept = overall_mean, linetype = "dashed", color = "gray50", linewidth = 1) +
+  geom_point(aes(color = category), size = 8) +
+  geom_errorbar(aes(ymin = ci_lower, ymax = ci_upper, color = category), 
+                width = 0.3, linewidth = 2) +
+  geom_text(aes(label = ifelse(significant, sig_stars, ""), y = ci_upper, color = category), 
+            size = 12, hjust = -0.3, vjust = 0.75, fontface = "bold", show.legend = FALSE) +
+  geom_text(aes(label = paste0("n=", n), y = ci_upper), hjust = -0.8, vjust = 0.5, size = 8) +
+  scale_color_manual(values = race_colors) +
+  coord_flip(xlim = c(0.5, nrow(race_means) + 0.5), ylim = c(2.2, 3.9)) +
+  labs(title = "C  Race/Ethnicity", y = "Mean Anxiety Level", x = NULL) +
+  theme_minimal() +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(size = 26, face = "bold", hjust = 0),
+    axis.text.y = element_text(size = 24, face = "bold"),
+    axis.text.x = element_text(size = 22, face = "bold"),
+    axis.title.x = element_text(size = 24, face = "bold"),
+    panel.grid.major.y = element_blank(),
+    plot.margin = margin(10, 30, 10, 10)
+  )
+
+# Race × First-Gen intersection plot
+p_intersection <- ggplot(intersection_means, 
+                         aes(x = reorder(category, mean_anxiety), y = mean_anxiety)) +
+  geom_hline(yintercept = overall_mean, linetype = "dashed", color = "gray50", linewidth = 1) +
+  geom_point(aes(color = mean_anxiety), size = 8) +
+  geom_errorbar(aes(ymin = ci_lower, ymax = ci_upper, color = mean_anxiety), 
+                width = 0.3, linewidth = 2) +
+  geom_text(aes(label = ifelse(significant, sig_stars, ""), y = ci_upper, color = mean_anxiety), 
+            size = 11, hjust = -0.3, vjust = 0.75, fontface = "bold", show.legend = FALSE) +
+  geom_text(aes(label = paste0("n=", n), y = ci_upper), hjust = -0.8, vjust = 0.5, size = 7) +
+  scale_color_gradient2(low = "#0000FF", mid = "#8B008B", high = "#FF0000", 
+                        midpoint = mean(intersection_means$mean_anxiety),
+                        name = "Anxiety Level") +
+  coord_flip(xlim = c(0.5, nrow(intersection_means) + 0.5), ylim = c(2.2, 4.4)) +
+  labs(title = "D  Race/Ethnicity ×\nFirst-generation status", y = "Mean Anxiety Level", x = NULL) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(size = 26, face = "bold", hjust = 0),
+    axis.text.y = element_text(size = 22, face = "bold"),
+    axis.text.x = element_text(size = 22, face = "bold"),
+    axis.title.x = element_text(size = 24, face = "bold"),
+    panel.grid.major.y = element_blank(),
+    plot.margin = margin(10, 80, 10, 30),
+    legend.position = "none"
+  )
+
+# Combine plots
+left_side <- p_firstgen / p_gender / p_race + 
+  plot_layout(heights = c(1, 1.5, 3))
+
+combined_plot <- left_side | p_intersection + 
+  plot_layout(widths = c(1.5, 1))
+
+# No overall title - just the combined plots
+final_plot <- combined_plot
+
+# Save plot
+ggsave("marginal_means_consistent_format.png", final_plot, 
+       width = 24, height = 18, dpi = 300, bg = "white")
+
+print(final_plot)
+
+print("Plot saved!")
+print("Key changes:")
+print("- Panel labels integrated with titles: 'A  First-generation status', 'B  Gender', 'C  Race/Ethnicity', 'D  Race/Ethnicity × First-generation status'")
+print("- Sentence case labels throughout")
+print("- No overall title or subtitle")
+print("- Increased right margin for panel D to prevent text cutoff")
+```
+
+
+
+
+```{r marginal means table}
+library(tidyverse)
+library(lme4)
+library(emmeans)
+
+# Read data
+data <- read.csv("../Data/data_final_disagg.csv")
+
+# Prepare data
+analysis_data <- data %>%
+  filter(!is.na(Emotions_4), !is.na(anxiety), !is.na(Class)) %>%
+  mutate(
+    race_category_final = case_when(
+      race_category_final == "Indigenous + Indigenous Multiracial" ~ "Indigenous",
+      race_category_final == "Middle Eastern and North African" ~ "MENA",
+      race_category_final == "Other Multiracial PEER" ~ "Multiracial PEER",
+      TRUE ~ race_category_final
+    ),
+    gender_cat = case_when(
+      gender_cat == "Woman" ~ "Women",
+      gender_cat == "Man" ~ "Men",
+      gender_cat == "Non-binary, Trans, or Other Gender Identity" ~ "Individuals with Queer Genders and/or Intersex",
+      TRUE ~ gender_cat
+    )
+  )
+
+# Calculate overall mean
+overall_mean <- mean(analysis_data$Emotions_4, na.rm = TRUE)
+
+# Function to get marginal means with CIs and significance
+get_marginal_means_table <- function(data, var_name, overall_mean, min_n = 10) {
+  
+  # Filter data
+  data_filtered <- data %>%
+    filter(!is.na(!!sym(var_name))) %>%
+    group_by(!!sym(var_name)) %>%
+    filter(n() >= min_n) %>%
+    ungroup()
+  
+  if(nrow(data_filtered) == 0) return(NULL)
+  
+  # Fit model
+  formula_str <- paste("Emotions_4 ~", var_name, "+ (1|Class)")
+  model <- lmer(as.formula(formula_str), data = data_filtered)
+  
+  # Get marginal means with CIs
+  emm <- emmeans(model, specs = var_name, lmer.df = "asymptotic")
+  means_df <- as.data.frame(summary(emm, infer = TRUE)) %>%
+    rename(category = 1, 
+           M = emmean, 
+           SE = SE,
+           CI_lower = asymp.LCL, 
+           CI_upper = asymp.UCL)
+  
+  # Get sample sizes
+  sample_sizes <- data_filtered %>%
+    group_by(!!sym(var_name)) %>%
+    summarise(n = n()) %>%
+    rename(category = !!sym(var_name))
+  
+  # Test each group against overall mean
+  result <- means_df %>%
+    left_join(sample_sizes, by = "category") %>%
+    mutate(
+      deviation = M - overall_mean,
+      z_stat = deviation / SE,
+      p_value = 2 * (1 - pnorm(abs(z_stat))),
+      sig = case_when(
+        p_value < 0.001 ~ "***",
+        p_value < 0.01 ~ "**",
+        p_value < 0.05 ~ "*",
+        TRUE ~ ""
+      )
+    ) %>%
+    select(category, n, M, CI_lower, CI_upper, SE, p_value, sig)
+  
+  return(result)
+}
+
+# Get statistics for each identity category
+cat("\n========================================\n")
+cat("MARGINAL MEANS WITH 95% CONFIDENCE INTERVALS\n")
+cat(sprintf("Overall mean: %.3f\n", overall_mean))
+cat("========================================\n\n")
+
+# First-Generation
+cat("FIRST-GENERATION STATUS:\n")
+firstgen_table <- get_marginal_means_table(analysis_data, "FirstGen", overall_mean)
+print(firstgen_table, width = Inf)
+cat("\n")
+
+# Gender
+cat("GENDER:\n")
+gender_table <- get_marginal_means_table(analysis_data, "gender_cat", overall_mean)
+print(gender_table, width = Inf)
+cat("\n")
+
+# Race/Ethnicity
+cat("RACE/ETHNICITY:\n")
+race_table <- get_marginal_means_table(analysis_data, "race_category_final", overall_mean)
+print(race_table, width = Inf)
+cat("\n")
+
+# Race × First-Gen intersection - FIX ENCODING HERE
+cat("RACE/ETHNICITY x FIRST-GENERATION:\n")
+intersection_data <- analysis_data %>%
+  filter(!is.na(race_category_final), race_category_final != "NA", !is.na(FirstGen)) %>%
+  mutate(intersection = paste(race_category_final, "x", FirstGen))  # Changed × to x
+intersection_table <- get_marginal_means_table(intersection_data, "intersection", overall_mean)
+print(intersection_table, width = Inf)
+cat("\n")
+
+# Combine all results
+all_tables <- bind_rows(
+  firstgen_table %>% mutate(Identity_Dimension = "First-Generation", .before = 1),
+  gender_table %>% mutate(Identity_Dimension = "Gender", .before = 1),
+  race_table %>% mutate(Identity_Dimension = "Race/Ethnicity", .before = 1),
+  intersection_table %>% mutate(Identity_Dimension = "Race x First-Gen", .before = 1)  # Changed × to x
+)
+
+# Save full table with 3 decimal places
+write.csv(all_tables %>% 
+            mutate(across(c(M, CI_lower, CI_upper, SE, p_value), ~round(., 3))),
+          "Table_Marginal_Means_Anxiety.csv", 
+          row.names = FALSE,
+          fileEncoding = "UTF-8")
+
+# Create formatted version for manuscript
+manuscript_table <- all_tables %>%
+  mutate(
+    `95% CI` = sprintf("[%.3f, %.3f]", CI_lower, CI_upper),
+    M = sprintf("%.3f", M),
+    p = case_when(
+      p_value < 0.001 ~ "<.001",
+      TRUE ~ sprintf("%.3f", p_value)
+    )
+  ) %>%
+  select(Identity_Dimension, category, n, M, `95% CI`, p, sig)
+
+write.csv(manuscript_table, 
+          "Table_Marginal_Means_Anxiety_Formatted.csv", 
+          row.names = FALSE,
+          fileEncoding = "UTF-8")
+
+cat("\n========================================\n")
+cat("FORMATTED TABLE FOR MANUSCRIPT:\n")
+cat("========================================\n\n")
+print(manuscript_table, width = Inf)
+
+# Summary table: significant differences only
+sig_table <- all_tables %>%
+  filter(p_value < 0.05) %>%
+  mutate(
+    `95% CI` = sprintf("[%.3f, %.3f]", CI_lower, CI_upper),
+    M = sprintf("%.3f", M),
+    p = case_when(
+      p_value < 0.001 ~ "<.001",
+      TRUE ~ sprintf("%.3f", p_value)
+    )
+  ) %>%
+  select(Identity_Dimension, category, n, M, `95% CI`, p, sig) %>%
+  arrange(Identity_Dimension, desc(as.numeric(M)))
+
+cat("\n========================================\n")
+cat("SIGNIFICANT DIFFERENCES ONLY (p < .05):\n")
+cat("========================================\n\n")
+print(sig_table, width = Inf)
+
+write.csv(sig_table, 
+          "Table_Significant_Differences_Only.csv", 
+          row.names = FALSE,
+          fileEncoding = "UTF-8")
+```
+
+
+
+
+
+
+
+```{R ICC between demographic groups}
+library(performance)  # For ICC calculation
+
+# Function to calculate within vs. between group variation
+calculate_variation_components <- function(data, var_name) {
+  
+  # Filter data
+  data_filtered <- data %>%
+    filter(!is.na(!!sym(var_name))) %>%
+    group_by(!!sym(var_name)) %>%
+    filter(n() >= 10) %>%
+    ungroup()
+  
+  if(nrow(data_filtered) == 0) return(NULL)
+  
+  # Fit model with group as random effect
+  formula_str <- paste("Emotions_4 ~ 1 + (1|", var_name, ") + (1|Class)")
+  model <- lmer(as.formula(formula_str), data = data_filtered)
+  
+  # Get variance components
+  vc <- as.data.frame(VarCorr(model))
+  
+  # Calculate total variance
+  var_between_group <- vc$vcov[vc$grp == var_name]
+  var_within_group <- vc$vcov[vc$grp == "Residual"]
+  var_class <- vc$vcov[vc$grp == "Class"]
+  total_var <- var_between_group + var_within_group + var_class
+  
+  # Calculate ICC (proportion of variance between groups)
+  icc_group <- var_between_group / total_var
+  icc_within <- var_within_group / total_var
+  
+  # Calculate F-statistic for between-group differences
+  # Refit without random effect for comparison
+  formula_fixed <- paste("Emotions_4 ~", var_name, "+ (1|Class)")
+  model_fixed <- lmer(as.formula(formula_fixed), data = data_filtered)
+  
+  # Get group means
+  group_means <- data_filtered %>%
+    group_by(!!sym(var_name)) %>%
+    summarise(
+      mean = mean(Emotions_4, na.rm = TRUE),
+      sd = sd(Emotions_4, na.rm = TRUE),
+      n = n()
+    )
+  
+  results <- list(
+    identity_type = var_name,
+    var_between_group = var_between_group,
+    var_within_group = var_within_group,
+    var_class = var_class,
+    total_var = total_var,
+    icc_between = icc_group,
+    icc_within = icc_within,
+    percent_between = icc_group * 100,
+    percent_within = icc_within * 100,
+    ratio_within_to_between = var_within_group / var_between_group,
+    group_means = group_means,
+    model = model
+  )
+  
+  return(results)
+}
+
+# Calculate for each identity category
+cat("\n========================================\n")
+cat("WITHIN vs. BETWEEN GROUP VARIATION\n")
+cat("========================================\n\n")
+
+# First-Gen
+firstgen_var <- calculate_variation_components(analysis_data, "FirstGen")
+cat("FIRST-GENERATION STATUS:\n")
+cat(sprintf("  Between-group variance: %.4f (%.1f%% of total)\n", 
+            firstgen_var$var_between_group, firstgen_var$percent_between))
+cat(sprintf("  Within-group variance: %.4f (%.1f%% of total)\n", 
+            firstgen_var$var_within_group, firstgen_var$percent_within))
+cat(sprintf("  Ratio (within/between): %.2f\n", firstgen_var$ratio_within_to_between))
+cat(sprintf("  → Within-group variation is %.1fx larger than between-group\n\n", 
+            firstgen_var$ratio_within_to_between))
+
+# Gender
+gender_var <- calculate_variation_components(analysis_data, "gender_cat")
+cat("GENDER:\n")
+cat(sprintf("  Between-group variance: %.4f (%.1f%% of total)\n", 
+            gender_var$var_between_group, gender_var$percent_between))
+cat(sprintf("  Within-group variance: %.4f (%.1f%% of total)\n", 
+            gender_var$var_within_group, gender_var$percent_within))
+cat(sprintf("  Ratio (within/between): %.2f\n", gender_var$ratio_within_to_between))
+cat(sprintf("  → Within-group variation is %.1fx larger than between-group\n\n", 
+            gender_var$ratio_within_to_between))
+
+# Race
+race_var <- calculate_variation_components(analysis_data, "race_category_final")
+cat("RACE/ETHNICITY:\n")
+cat(sprintf("  Between-group variance: %.4f (%.1f%% of total)\n", 
+            race_var$var_between_group, race_var$percent_between))
+cat(sprintf("  Within-group variance: %.4f (%.1f%% of total)\n", 
+            race_var$var_within_group, race_var$percent_within))
+cat(sprintf("  Ratio (within/between): %.2f\n", race_var$ratio_within_to_between))
+cat(sprintf("  → Within-group variation is %.1fx larger than between-group\n\n", 
+            race_var$ratio_within_to_between))
+
+# Create summary table
+variation_summary <- data.frame(
+  Identity = c("First-Generation", "Gender", "Race/Ethnicity"),
+  Between_Group_Var = c(firstgen_var$var_between_group, 
+                        gender_var$var_between_group, 
+                        race_var$var_between_group),
+  Within_Group_Var = c(firstgen_var$var_within_group, 
+                       gender_var$var_within_group, 
+                       race_var$var_within_group),
+  Percent_Between = c(firstgen_var$percent_between, 
+                      gender_var$percent_between, 
+                      race_var$percent_between),
+  Percent_Within = c(firstgen_var$percent_within, 
+                     gender_var$percent_within, 
+                     race_var$percent_within),
+  Ratio_Within_to_Between = c(firstgen_var$ratio_within_to_between,
+                              gender_var$ratio_within_to_between,
+                              race_var$ratio_within_to_between)
+)
+
+write.csv(variation_summary, "within_between_variation_summary.csv", row.names = FALSE)
+
+cat("\n========================================\n")
+cat("SUMMARY TABLE:\n")
+print(variation_summary)
+```
+
+
+
+
+
+
+
+
+```{r WEC analysis}
+# WEC Analysis: Anxiety and Exam Performance by Demographics
+# Using the contr.wec() function
+
+
+# Prepare clean dataset
+clean_data <- data %>%
+  filter(
+    !is.na(z_aveExam),
+    !is.na(Emotions_4),
+    !is.na(race_category_final),
+    !is.na(gender_cat),
+    !is.na(FirstGen)
+  ) %>%
+  mutate(
+    anxiety = as.numeric(Emotions_4),
+    race = factor(race_category_final),
+    gender = factor(gender_cat),
+    firstgen = factor(FirstGen)
+  )
+
+cat("Sample size:", nrow(clean_data), "\n")
+
+# Check sample sizes
+cat("\nSample sizes by group:\n")
+race_table <- table(clean_data$race)
+gender_table <- table(clean_data$gender)
+firstgen_table <- table(clean_data$firstgen)
+
+print(race_table)
+print(gender_table)
+print(firstgen_table)
+
+# Apply weighted effect coding using contr.wec()
+cat("\nApplying weighted effect coding...\n")
+
+# Race WEC - use largest group as reference
+race_ref <- names(race_table)[which.max(race_table)]
+clean_data$race_wec <- clean_data$race
+contrasts(clean_data$race_wec) <- contr.wec(clean_data$race, omitted = race_ref)
+cat("Race WEC applied with reference:", race_ref, "\n")
+
+# Gender WEC - use largest group as reference  
+gender_ref <- names(gender_table)[which.max(gender_table)]
+clean_data$gender_wec <- clean_data$gender
+contrasts(clean_data$gender_wec) <- contr.wec(clean_data$gender, omitted = gender_ref)
+cat("Gender WEC applied with reference:", gender_ref, "\n")
+
+# First-gen WEC - use largest group as reference
+firstgen_ref <- names(firstgen_table)[which.max(firstgen_table)]
+clean_data$firstgen_wec <- clean_data$firstgen
+contrasts(clean_data$firstgen_wec) <- contr.wec(clean_data$firstgen, omitted = firstgen_ref)
+cat("First-gen WEC applied with reference:", firstgen_ref, "\n")
+
+# Fit models
+cat("\nFitting models...\n")
+
+# Model 1: Anxiety only
+m1 <- lm(z_aveExam ~ anxiety, data = clean_data)
+cat("Model 1 (Anxiety only): R² =", round(summary(m1)$r.squared, 4), "\n")
+
+# Model 2: Anxiety + Race
+m2 <- lm(z_aveExam ~ anxiety + race_wec, data = clean_data)
+cat("Model 2 (Anxiety + Race): R² =", round(summary(m2)$r.squared, 4), "\n")
+
+# Model 3: Anxiety + Gender
+m3 <- lm(z_aveExam ~ anxiety + gender_wec, data = clean_data)
+cat("Model 3 (Anxiety + Gender): R² =", round(summary(m3)$r.squared, 4), "\n")
+
+# Model 4: Anxiety + First-gen
+m4 <- lm(z_aveExam ~ anxiety + firstgen_wec, data = clean_data)
+cat("Model 4 (Anxiety + First-gen): R² =", round(summary(m4)$r.squared, 4), "\n")
+
+# Model 5: Full model
+m5 <- lm(z_aveExam ~ anxiety + race_wec + gender_wec + firstgen_wec, data = clean_data)
+cat("Model 5 (Full model): R² =", round(summary(m5)$r.squared, 4), "\n")
+
+# Model 6: Full model with interactions
+m6 <- lm(z_aveExam ~ anxiety + race_wec + gender_wec + firstgen_wec + 
+         anxiety:race_wec + anxiety:gender_wec + anxiety:firstgen_wec, data = clean_data)
+cat("Model 6 (Full + Interactions): R² =", round(summary(m6)$r.squared, 4), "\n")
+
+# Store models in list
+models <- list(
+  "M1_Anxiety_Only" = m1,
+  "M2_Anxiety_Race" = m2,
+  "M3_Anxiety_Gender" = m3,
+  "M4_Anxiety_FirstGen" = m4,
+  "M5_Full_Model" = m5,
+  "M6_Full_Interactions" = m6
+)
+
+# Create model comparison table
+model_stats <- data.frame(
+  Model = names(models),
+  R_squared = sapply(models, function(x) summary(x)$r.squared),
+  Adj_R_squared = sapply(models, function(x) summary(x)$adj.r.squared),
+  AIC_value = sapply(models, AIC),
+  BIC_value = sapply(models, BIC),
+  stringsAsFactors = FALSE
+)
+
+# Add delta values
+model_stats$Delta_AIC <- model_stats$AIC_value - min(model_stats$AIC_value)
+model_stats$Delta_BIC <- model_stats$BIC_value - min(model_stats$BIC_value)
+
+# Sort by AIC
+model_stats <- model_stats[order(model_stats$AIC_value), ]
+
+cat("\nMODEL COMPARISON:\n")
+# Round only numeric columns
+model_stats_display <- model_stats
+model_stats_display[2:ncol(model_stats_display)] <- round(model_stats_display[2:ncol(model_stats_display)], 4)
+print(model_stats_display)
+
+# Print best model
+best_model_name <- model_stats$Model[1]
+best_model <- models[[best_model_name]]
+
+cat("\nBest model (lowest AIC):", best_model_name, "\n")
+cat("R-squared:", round(summary(best_model)$r.squared, 4), "\n")
+
+# Show coefficients for best model
+cat("\nCoefficients for best model:\n")
+coef_summary <- summary(best_model)$coefficients
+print(round(coef_summary, 4))
+
+# Test nested models
+cat("\nModel comparisons (F-tests):\n")
+cat("M2 vs M1: p =", round(anova(m1, m2)$`Pr(>F)`[2], 4), "\n")
+cat("M3 vs M1: p =", round(anova(m1, m3)$`Pr(>F)`[2], 4), "\n")
+cat("M4 vs M1: p =", round(anova(m1, m4)$`Pr(>F)`[2], 4), "\n")
+cat("M5 vs M1: p =", round(anova(m1, m5)$`Pr(>F)`[2], 4), "\n")
+cat("M6 vs M5: p =", round(anova(m5, m6)$`Pr(>F)`[2], 4), "\n")
+
+# Effect size for anxiety
+anxiety_effect <- coef(best_model)["anxiety"]
+cat("\nAnxiety effect in best model:", round(anxiety_effect, 4), "\n")
+cat("Interpretation: A 1-unit increase in anxiety is associated with a", 
+    round(anxiety_effect, 4), "standard deviation change in exam performance.\n")
+
+# Calculate R-squared improvements
+r2_anxiety_only <- summary(m1)$r.squared
+r2_best <- summary(best_model)$r.squared
+cat("Additional variance explained by demographics:", 
+    round(r2_best - r2_anxiety_only, 4), "(",
+    round((r2_best - r2_anxiety_only) * 100, 2), "%)\n")
+
+# Save results (create directory if it doesn't exist)
+if (!dir.exists("../Results")) {
+  dir.create("../Results", recursive = TRUE)
+}
+
+write.csv(model_stats, "../Results/wec_model_comparison.csv", row.names = FALSE)
+saveRDS(models, "../Results/wec_models.rds")
+
+cat("\nAnalysis complete! Results saved to ../Results/\n")
+
+# Display model comparison table more clearly
+cat("\n" + paste(rep("=", 80), collapse = "") + "\n")
+cat("FINAL MODEL COMPARISON TABLE\n")
+cat(paste(rep("=", 80), collapse = "") + "\n")
+for(i in 1:nrow(model_stats_display)) {
+  cat(sprintf("%-20s R²=%.4f  Adj R²=%.4f  AIC=%.1f  ΔAIC=%.1f\n", 
+              model_stats_display$Model[i],
+              model_stats_display$R_squared[i], 
+              model_stats_display$Adj_R_squared[i],
+              model_stats_display$AIC_value[i],
+              model_stats_display$Delta_AIC[i]))
+}
+```
+
+```{r anxiety and exam score by demogrpahic plot}
+library(ggplot2)
+library(dplyr)
+library(patchwork)
+
+
+
+analysis_data <- read.csv("../Data/data_final_disagg.csv")
+
+
+# Define anxiety level labels
+anxiety_labels <- c(
+  "1" = "Not at all (1)",
+  "2" = "Very little (2)",
+  "3" = "Moderate (3)",
+  "4" = "Strong (4)",
+  "5" = "Very strong (5)"
+)
+
+# ============== PANEL A: FIRST-GENERATION ==============
+cat("Processing first-generation data...\n")
+
+firstgen_plot_data <- analysis_data %>%
+  filter(!is.na(z_aveExam), !is.na(anxiety), !is.na(FirstGen)) %>%
+  mutate(FirstGen = case_when(
+    FirstGen == "First Generation" ~ "First generation",
+    FirstGen == "Continuing Generation" ~ "Continuing generation",
+    TRUE ~ NA_character_
+  )) %>%
+  filter(!is.na(FirstGen)) %>%
+  group_by(anxiety, FirstGen) %>%
+  summarise(mean_exam = mean(z_aveExam, na.rm = TRUE), n = n(), .groups = "drop") %>%
+  filter(n >= 10)
+
+cat("First-gen groups:", nrow(firstgen_plot_data), "rows\n")
+
+grand_mean_firstgen <- analysis_data %>%
+  filter(!is.na(z_aveExam), !is.na(anxiety)) %>%
+  group_by(anxiety) %>%
+  summarise(mean_exam = mean(z_aveExam, na.rm = TRUE), 
+            FirstGen = "Overall mean (all students)", .groups = "drop")
+
+firstgen_plot_combined <- bind_rows(firstgen_plot_data, grand_mean_firstgen) %>%
+  mutate(FirstGen = factor(FirstGen, levels = c(
+    "Continuing generation",
+    "First generation",
+    "Overall mean (all students)"
+  )))
+
+firstgen_colors <- c(
+  "First generation" = "#66c2a5",
+  "Continuing generation" = "#fc8d62",
+  "Overall mean (all students)" = "black"
+)
+
+firstgen_plot <- ggplot(firstgen_plot_combined, aes(x = anxiety, y = mean_exam, color = FirstGen, group = FirstGen)) +
+  geom_line(size = 3, alpha = 0.9) +
+  geom_point(size = 8, alpha = 0.95) +
+  scale_color_manual(values = firstgen_colors, name = NULL) +
+  scale_x_continuous(breaks = 1:5, labels = NULL) +
+  labs(
+    title = "A  First-generation status",
+    x = NULL, 
+    y = NULL
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(hjust = 0, face = "bold", size = 38),
+    axis.text.y = element_text(size = 34, face = "bold"),
+    legend.text = element_text(size = 32),
+    legend.position = "right",
+    legend.key.height = unit(2.5, "cm"),
+    legend.key.width = unit(2.5, "cm"),
+    panel.grid.minor = element_blank(),
+    plot.margin = margin(10, 30, 5, 10)
+  )
+
+cat("First-gen plot created!\n\n")
+
+# ============== PANEL B: GENDER ==============
+cat("Processing gender data...\n")
+
+gender_plot_data <- analysis_data %>%
+  filter(!is.na(z_aveExam), !is.na(anxiety), !is.na(gender_cat)) %>%
+  mutate(Gender = case_when(
+    gender_cat == "Woman" ~ "Women",
+    gender_cat == "Man" ~ "Men",
+    gender_cat == "Non-binary, Trans, or Other Gender Identity" ~ "Individuals with queer\ngenders and/or intersex",
+    TRUE ~ NA_character_
+  )) %>%
+  filter(!is.na(Gender)) %>%
+  group_by(anxiety, Gender) %>%
+  summarise(mean_exam = mean(z_aveExam, na.rm = TRUE), n = n(), .groups = "drop") %>%
+  filter(n >= 10)
+
+cat("Gender groups:", nrow(gender_plot_data), "rows\n")
+cat("Gender categories found:\n")
+print(unique(gender_plot_data$Gender))
+
+grand_mean_gender <- analysis_data %>%
+  filter(!is.na(z_aveExam), !is.na(anxiety)) %>%
+  group_by(anxiety) %>%
+  summarise(mean_exam = mean(z_aveExam, na.rm = TRUE), 
+            Gender = "Overall mean (all students)", .groups = "drop")
+
+gender_plot_combined <- bind_rows(gender_plot_data, grand_mean_gender) %>%
+  mutate(Gender = factor(Gender, levels = c(
+    "Women",
+    "Men",
+    "Individuals with queer\ngenders and/or intersex",
+    "Overall mean (all students)"
+  )))
+
+cat("Combined gender data:", nrow(gender_plot_combined), "rows\n")
+
+gender_colors <- c(
+  "Women" = "#1f77b4",
+  "Men" = "#ff7f0e",
+  "Individuals with queer\ngenders and/or intersex" = "#2ca02c",
+  "Overall mean (all students)" = "black"
+)
+
+gender_plot <- ggplot(gender_plot_combined, aes(x = anxiety, y = mean_exam, color = Gender, group = Gender)) +
+  geom_line(size = 3, alpha = 0.9) +
+  geom_point(size = 8, alpha = 0.95) +
+  scale_color_manual(values = gender_colors, name = NULL) +
+  scale_x_continuous(breaks = 1:5, labels = NULL) +
+  labs(
+    title = "B  Gender",
+    x = NULL, 
+    y = "Average exam score (z-scored)"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(hjust = 0, face = "bold", size = 38),
+    axis.title.y = element_text(size = 36, face = "bold", margin = margin(r = 15)),
+    axis.text.y = element_text(size = 34, face = "bold"),
+    legend.text = element_text(size = 32),
+    legend.position = "right",
+    legend.key.height = unit(2.5, "cm"),
+    legend.key.width = unit(2.5, "cm"),
+    panel.grid.minor = element_blank(),
+    plot.margin = margin(10, 30, 5, 10)
+  )
+
+cat("Gender plot created!\n\n")
+
+# ============== PANEL C: RACE/ETHNICITY ==============
+cat("Processing race/ethnicity data...\n")
+
+race_plot_data <- analysis_data %>%
+  filter(!is.na(z_aveExam), !is.na(anxiety), !is.na(race_category_final)) %>%
+  filter(race_category_final != "NA") %>%
+  mutate(race_category_final = case_when(
+    race_category_final == "Indigenous + Indigenous Multiracial" ~ "Indigenous",
+    race_category_final == "Middle Eastern and North African" ~ "MENA",
+    race_category_final == "Other Multiracial PEER" ~ "Multiracial PEER",
+    TRUE ~ race_category_final
+  )) %>%
+  group_by(anxiety, race_category_final) %>%
+  summarise(mean_exam = mean(z_aveExam, na.rm = TRUE), n = n(), .groups = "drop") %>%
+  filter(n >= 10)
+
+cat("Race groups:", nrow(race_plot_data), "rows\n")
+cat("Race categories found:\n")
+print(unique(race_plot_data$race_category_final))
+
+grand_mean_race <- analysis_data %>%
+  filter(!is.na(z_aveExam), !is.na(anxiety)) %>%
+  group_by(anxiety) %>%
+  summarise(mean_exam = mean(z_aveExam, na.rm = TRUE), 
+            race_category_final = "Overall mean (all students)", .groups = "drop")
+
+race_plot_combined <- bind_rows(race_plot_data, grand_mean_race) %>%
+  mutate(race_category_final = factor(race_category_final, levels = c(
+    "Asian",
+    "Asian-White",
+    "Black",
+    "Indigenous",
+    "Latine",
+    "Latine-White",
+    "MENA",
+    "Multiracial PEER",
+    "White",
+    "Overall mean (all students)"
+  )))
+
+race_colors <- c(
+  "White" = "#d95f02",
+  "Asian" = "#7570b3",
+  "Latine" = "#1b9e77",
+  "Black" = "#e7298a",
+  "MENA" = "#e6ab02",
+  "Latine-White" = "#a6761d",
+  "Asian-White" = "#666666",
+  "Indigenous" = "#66a61e",
+  "Multiracial PEER" = "#1f78b4",
+  "Overall mean (all students)" = "black"
+)
+
+race_plot <- ggplot(race_plot_combined, aes(x = anxiety, y = mean_exam, color = race_category_final, group = race_category_final)) +
+  geom_line(size = 3, alpha = 0.9) +
+  geom_point(size = 8, alpha = 0.95) +
+  scale_color_manual(values = race_colors, name = NULL) +
+  scale_x_continuous(breaks = 1:5, labels = anxiety_labels) +
+  labs(
+    title = "C  Race/Ethnicity",
+    x = "Mean anxiety level", 
+    y = NULL
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(hjust = 0, face = "bold", size = 38),
+    axis.title.x = element_text(size = 36, face = "bold", margin = margin(t = 15)),
+    axis.text.x = element_text(size = 32, face = "bold", angle = 45, hjust = 1, vjust = 1),
+    axis.text.y = element_text(size = 34, face = "bold"),
+    legend.text = element_text(size = 32),
+    legend.position = "right",
+    legend.key.height = unit(2.2, "cm"),
+    legend.key.width = unit(2.2, "cm"),
+    panel.grid.minor = element_blank(),
+    plot.margin = margin(10, 50, 10, 10)
+  )
+
+cat("Race plot created!\n\n")
+
+# ============== COMBINE PLOTS ==============
+cat("Combining plots...\n")
+combined_plot <- firstgen_plot / gender_plot / race_plot
+
+cat("Saving plot...\n")
+ggsave("combined_exam_scores_by_anxiety_CLEAN.png", combined_plot, 
+       width = 20, height = 26, dpi = 300, bg = "white")
+
+
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
