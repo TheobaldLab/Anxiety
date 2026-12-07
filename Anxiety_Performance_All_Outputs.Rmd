@@ -1,0 +1,1311 @@
+---
+title: "Anxiety & Performance: all manuscript and supplement outputs"
+author: "Rachel Potter"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+This file produces every table and figure in the main text and supplement, plus the
+48 demographic models and two tables for the response letter. Knit it top to bottom.
+Tables are saved as CSVs and figures as PNGs under `Outputs/`.
+
+Some notes:
+
+- Anxiety enters each outcome's models in the form selected in Table 2 (categorical for
+  Average Exam, curvilinear for Final Grade, linear for DFW). Linear and quadratic terms
+  are centered at Not at all (1), so every intercept refers to a student with no anxiety.
+- Exam and Final Grade use OLS. DFW uses logistic models with class and institution
+  random intercepts (chosen in Table S3).
+- Every coefficient table gives the estimate, SE, test statistic, unadjusted 95% CI,
+  a Holm-corrected p-value, and `n`: the number of students the row rests on
+  (counts below 10 print as "<10"). Holm corrects within each block of related terms
+  in a model: the anxiety terms, each identity's groups, and the interaction terms.
+- Demographics use weighted effect coding (WEC): each group's coefficient is its
+  deviation from the sample mean. The largest group is left out of the model, and its
+  coefficient is back-calculated from the others.
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+# 1. Setup
+
+```{r packages}
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(lme4)
+  library(emmeans)
+  library(wec)          # weighted effect coding
+  library(patchwork)    # combining figure panels
+  library(cluster)      # silhouette and gap statistic (k-means check)
+})
+
+DATA_PATH <- "Data/data_final_disagg.csv"
+DIR <- c(fig  = "Outputs/figures",
+         main = "Outputs/tables/main",
+         supp = "Outputs/tables/supplement",
+         m48  = "Outputs/models_48",
+         resp = "Outputs/response_letter")
+unlink("Outputs", recursive = TRUE)        # start clean so files from earlier runs don't linger
+walk(DIR, dir.create, recursive = TRUE)
+
+SEED <- 20251117                           # used by the DFW band in Figure 3 and the k-means check
+glmer_ctrl <- glmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 2e5))
+
+OUTCOMES <- c(z_aveExam    = "Average Exam (Z-scored)",
+              z_FinalGrade = "Final Grade (Z-scored)",
+              DFW_binary   = "DFW Status")
+
+# The three forms of anxiety, simplest first
+FORMS    <- c(linear      = "anxiety_c",
+              curvilinear = "anxiety_c + anxiety_c2",
+              categorical = "anxiety_cat")
+FORM_LAB <- c(linear = "Linear", curvilinear = "Curvilinear (quadratic)", categorical = "Categorical")
+```
+
+## Labels and colors
+
+```{r labels}
+# Replace values found in `map` and leave everything else unchanged
+relabel <- function(x, map) unname(ifelse(x %in% names(map), map[x], x))
+
+race_long  <- c("Indigenous + Indigenous Multiracial" = "Indigenous + Indigenous Multiracial",
+                "Middle Eastern and North African"    = "Middle Eastern and North African (MENA)",
+                "Other Multiracial PEER"              = "Multiracial PEER")
+race_short <- c("Indigenous + Indigenous Multiracial" = "Indigenous",
+                "Middle Eastern and North African"    = "MENA",
+                "Other Multiracial PEER"              = "Multiracial PEER")
+gender_long  <- c("Woman" = "Women", "Man" = "Men",
+                  "Non-binary, Trans, or Other Gender Identity" =
+                    "Individuals with queer genders and/or intersex identities")
+gender_short <- c("Woman" = "Women", "Man" = "Men",
+                  "Non-binary, Trans, or Other Gender Identity" =
+                    "Individuals with queer\ngenders and/or intersex")
+firstgen_lab <- c("First Generation" = "First generation",
+                  "Continuing Generation" = "Continuing generation")
+anx_lab <- c("1" = "Not at all (1)", "2" = "Very little (2)", "3" = "Moderate (3)",
+             "4" = "Strong (4)", "5" = "Very strong (5)")
+
+race_colors <- c("Asian" = "#7570b3", "Asian-White" = "#666666", "Black" = "#e7298a",
+                 "Indigenous" = "#66a61e", "Latine" = "#1b9e77", "Latine-White" = "#a6761d",
+                 "MENA" = "#e6ab02", "Multiracial PEER" = "#1f78b4", "White" = "#d95f02")
+gender_colors   <- setNames(c("#1f77b4", "#ff7f0e", "#2ca02c"), gender_short)
+firstgen_colors <- c("First generation" = "#66c2a5", "Continuing generation" = "#fc8d62")
+
+# Identity variables: WEC model term -> data column -> labels for tables
+DEMO_VAR    <- c(race_wec = "race_category_final", gender_wec = "gender_cat", FirstGen_wec = "FirstGen")
+DEMO_LABELS <- list(race_wec = race_long, gender_wec = gender_long, FirstGen_wec = firstgen_lab)
+```
+
+## Helper functions
+
+```{r helpers-formatting}
+fmt    <- function(x, d = 3) sprintf(paste0("%.", d, "f"), x)
+fmt_p  <- function(p) ifelse(is.na(p), "", ifelse(p < 0.001, "< 0.001", fmt(p)))
+fmt_ci <- function(lo, hi, d = 3) paste0("[", fmt(lo, d), ", ", fmt(hi, d), "]")
+show_n <- function(n) ifelse(is.na(n), "", ifelse(n < 10, "<10", as.character(n)))
+stars  <- function(p) case_when(p < .001 ~ "***", p < .01 ~ "**", p < .05 ~ "*", TRUE ~ "")   # figures only, never tables
+HOLM   <- "Holm-corrected p-value"                                                            # column name
+# Show a label only where it changes (e.g., Outcome printed on the first row of each block)
+first_only <- function(x) ifelse(!is.na(x) & x == lag(x, default = ""), "", x)
+
+save_table <- function(df, name, where) {
+  write.csv(df, file.path(DIR[[where]], paste0(name, ".csv")),
+            row.names = FALSE, na = "", fileEncoding = "UTF-8")
+}
+save_fig <- function(plot, name, width, height) {
+  ggsave(file.path(DIR[["fig"]], paste0(name, ".png")), plot,
+         width = width, height = height, dpi = 300, bg = "white")
+}
+```
+
+```{r helpers-models}
+# Fit a performance model: OLS for Exam and Final Grade, logistic multilevel for DFW
+fit_model <- function(outcome, rhs, df) {
+  if (outcome == "DFW_binary") {
+    glmer(as.formula(paste(outcome, "~", rhs, "+ (1|Class) + (1|Institution)")),
+          data = df, family = binomial, control = glmer_ctrl)
+  } else {
+    lm(as.formula(paste(outcome, "~", rhs)), data = df)
+  }
+}
+
+# R-squared for OLS models. For DFW, Nagelkerke pseudo R-squared relative to the
+# intercept-only model.
+r2 <- function(m, null) {
+  if (inherits(m, "lm")) return(summary(m)$r.squared)
+  n  <- nobs(m)
+  l1 <- as.numeric(logLik(m))
+  l0 <- as.numeric(logLik(null))
+  (1 - exp(2 / n * (l0 - l1))) / (1 - exp(2 / n * l0))
+}
+
+# Model terms look like "anxiety_cat3", "race_wecBlack", or "anxiety_cat3:race_wecBlack".
+# demo_of() says which identity variable one piece belongs to (or NA).
+demo_of <- function(piece) {
+  hit <- names(DEMO_VAR)[startsWith(piece, names(DEMO_VAR))]
+  if (length(hit) == 1) hit else NA_character_
+}
+
+# Readable label for one term. In interactions the group comes first ("Black x Strong (4)").
+label_term <- function(term, intercept = "(Intercept)") {
+  if (term == "(Intercept)") return(intercept)
+  label_piece <- function(p) {
+    if (p == "anxiety_c")  return("Linear")
+    if (p == "anxiety_c2") return("Quadratic")
+    if (p == "anx_cm_c")   return("Class-mean anxiety (centered)")
+    if (startsWith(p, "anxiety_cat")) return(anx_lab[[sub("anxiety_cat", "", p, fixed = TRUE)]])
+    v <- demo_of(p)
+    if (!is.na(v)) return(relabel(sub(v, "", p, fixed = TRUE), DEMO_LABELS[[v]]))
+    p
+  }
+  pieces <- strsplit(term, ":", fixed = TRUE)[[1]]
+  is_anx <- startsWith(pieces, "anxiety")
+  paste(map_chr(c(pieces[!is_anx], pieces[is_anx]), label_piece), collapse = " x ")
+}
+
+# Number of students a term rests on: students at that anxiety level, in that identity
+# group, or both. Linear/quadratic anxiety terms rest on everyone. The intercept and the
+# class-mean covariate get NA (printed blank).
+cell_n <- function(term, df) {
+  if (term == "(Intercept)") return(NA_integer_)
+  keep <- rep(TRUE, nrow(df))
+  for (p in strsplit(term, ":", fixed = TRUE)[[1]]) {
+    if (startsWith(p, "anxiety_cat")) {
+      keep <- keep & df$anxiety_cat == sub("anxiety_cat", "", p, fixed = TRUE)
+    } else if (startsWith(p, "anxiety_c")) {
+      next
+    } else {
+      v <- demo_of(p)
+      if (is.na(v)) return(NA_integer_)
+      keep <- keep & df[[DEMO_VAR[[v]]]] == sub(v, "", p, fixed = TRUE)
+    }
+  }
+  sum(keep, na.rm = TRUE)
+}
+
+# Holm correction within each block of related terms
+holm_by_block <- function(terms, p) {
+  block <- map_chr(terms, function(t) {
+    if (t == "(Intercept)")          return("intercept")
+    if (grepl(":", t, fixed = TRUE)) return("interaction")
+    if (startsWith(t, "anxiety"))    return("anxiety")
+    if (!is.na(demo_of(t)))          return(demo_of(t))
+    t                                # anything else is its own family
+  })
+  ave(p, block, FUN = function(x) p.adjust(x, "holm"))
+}
+
+# Back-calculate the omitted WEC group. Its coefficient is a weighted sum of the other
+# groups' coefficients, with weights from its row of the WEC contrast matrix:
+#   estimate = w'b,  SE = sqrt(w'Vw).
+# The same applies to each of its interaction terms. Each new row is placed right after
+# the last of the terms it was computed from.
+back_calculate <- function(b, V, df) {
+  rows <- tibble()
+  for (v in intersect(names(DEMO_VAR), names(df))) {
+    C   <- contrasts(df[[v]])
+    ref <- setdiff(rownames(C), colnames(C))                  # the omitted group
+    v_terms <- tibble(term = names(b)) %>%
+      mutate(pieces   = strsplit(term, ":", fixed = TRUE),
+             level    = map_chr(pieces, function(p) {
+                          k <- which(startsWith(p, v))
+                          if (length(k) == 1) sub(v, "", p[k], fixed = TRUE) else NA }),
+             # the term with the group blanked out, e.g. "anxiety_cat3:@"
+             template = map_chr(pieces, ~ paste(ifelse(startsWith(.x, v), "@", .x), collapse = ":"))) %>%
+      filter(!is.na(level))
+    for (tmpl in unique(v_terms$template)) {
+      same <- filter(v_terms, template == tmpl)
+      w    <- C[ref, same$level]
+      rows <- bind_rows(rows, tibble(
+        term = sub("@", paste0(v, ref), tmpl, fixed = TRUE),
+        est  = sum(w * b[same$term]),
+        se   = sqrt(drop(w %*% V[same$term, same$term] %*% w)),
+        back = TRUE,
+        key  = max(match(same$term, names(b))) + 0.5))
+    }
+  }
+  rows
+}
+
+# Coefficients of any model (lm, glmer, lmer) with back-calculated WEC groups, CIs,
+# Holm-corrected p-values, and n. OLS models use t tests and mixed models use Wald z.
+coefs <- function(m, df) {
+  b <- if (inherits(m, "lm")) coef(m) else fixef(m)
+  V <- as.matrix(vcov(m))
+  dfree <- if (inherits(m, "lm")) df.residual(m) else Inf     # Inf: t becomes z
+  crit  <- qt(0.975, dfree)
+  tibble(term = names(b), est = unname(b), se = sqrt(diag(V)), back = FALSE, key = seq_along(b)) %>%
+    bind_rows(back_calculate(b, V, df)) %>%
+    arrange(key) %>%
+    mutate(stat   = est / se,
+           p      = 2 * pt(-abs(stat), dfree),
+           lo     = est - crit * se,
+           hi     = est + crit * se,
+           p_holm = holm_by_block(term, p),
+           n      = map_int(term, cell_n, df = df))
+}
+
+# Two table layouts (columns match the supplement document; no n column)
+layout_table3 <- function(cf, p_name = HOLM) {   # Table 3 and Tables S4-S6, S8
+  transmute(cf, Term = map_chr(term, label_term, intercept = "Intercept"),
+            Estimate = fmt(est), SE = fmt(se), `95% CI` = fmt_ci(lo, hi),
+            Statistic = fmt(stat), !!p_name := fmt_p(p_holm))
+}
+layout_48 <- function(cf, m) {                   # Tables 5-7, S14-S22, models_48/
+  stat_name <- if (inherits(m, "lm")) "t value" else "z value"
+  transmute(cf, Variable = paste0(map_chr(term, label_term, intercept = "Intercept"),
+                                  if_else(back, " (back-calculated)", "")),
+            Estimate = fmt(est), SE = fmt(se), !!stat_name := fmt(stat),
+            `95% CI` = fmt_ci(lo, hi), !!HOLM := fmt_p(p_holm))
+}
+```
+
+# 2. Data
+
+```{r data}
+data <- read_csv(DATA_PATH, show_col_types = FALSE) %>%
+  filter(!is.na(Emotions_4)) %>%
+  mutate(anxiety     = Emotions_4,
+         anxiety_c   = anxiety - 1,                  # centered at Not at all (1)
+         anxiety_c2  = anxiety_c^2,
+         anxiety_cat = factor(anxiety, levels = 1:5),
+         Class       = factor(Class),
+         Institution = factor(Institution),
+         # "Other Multiracial PEER" is a real group. Only these codes mean no race was recorded.
+         has_race    = !is.na(race_category_final) &
+                       !race_category_final %in% c("other", "missing", "Other", "Missing", "NA"))
+
+# Students with all three outcomes: the sample for Table S3 and the 48 models
+df_base <- filter(data, !is.na(z_aveExam), !is.na(z_FinalGrade), !is.na(DFW_binary))
+```
+
+# 3. Sample (Table 1, Tables S1-S2)
+
+```{r table1}
+demo_block <- function(x, heading) {
+  counts <- tibble(Group = replace_na(x, "No Response/Missing")) %>%
+    count(Group) %>%
+    arrange(Group == "No Response/Missing", Group) %>%          # alphabetical, missing last
+    transmute(Group, Count = as.character(n),
+              Percentage = sprintf("%.1f%%", 100 * n / nrow(data)))
+  bind_rows(tibble(Group = heading, Count = "", Percentage = ""), counts)
+}
+table1 <- bind_rows(
+  demo_block(relabel(data$FirstGen, firstgen_lab), "First-generation Status"),
+  demo_block(relabel(data$gender_cat, gender_long), "Gender"),
+  demo_block(relabel(data$race_category_final, race_long), "Race/Ethnicity"),
+  tibble(Group = "All Participants", Count = as.character(nrow(data)), Percentage = "100.0%"))
+save_table(table1, "Table_1_demographics", "main")
+```
+
+```{r tableS1}
+# Table S1: each combination of gender identities selected. "Prefer to self-identify"
+# is folded into the category each student was assigned in gender_cat.
+self_id <- "Prefer to self-identify:"
+notcis  <- "Not cisgender, but I don't identify with &/or like labels"    # contains a comma
+short_gender <- c("Female &/or Feminine &/or Woman"  = "Woman",
+                  "Male &/or Masculine &/or Man"     = "Man",
+                  "Genderqueer and/or non-binary"    = "Genderqueer/NB",
+                  "Questioning &/or figuring it out" = "Questioning",
+                  "NOTCIS"                           = "Not cis/no labels",
+                  "Prefer to self-identify:"         = "Self-identify")
+tidy_commas <- function(x) x %>% str_replace_all(",,", ",") %>% str_remove("^,") %>%
+  str_remove(",$") %>% str_trim()
+
+gender_combos <- data %>%
+  mutate(Gender = Gender %>%
+           str_remove_all("I don't understand the question,") %>%
+           str_remove_all(",I don't understand the question") %>%
+           tidy_commas(),
+         assigned = recode(gender_cat, Woman = "Female &/or Feminine &/or Woman",
+                           Man = "Male &/or Masculine &/or Man", .default = NA_character_),
+         Gender = case_when(
+           !str_detect(Gender, fixed(self_id))  ~ Gender,
+           is.na(gender_cat)                    ~ NA,           # self-identified, not categorized
+           is.na(assigned)                      ~ Gender,       # categorized outside woman/man
+           str_detect(Gender, fixed(assigned))  ~ str_remove_all(Gender, ",?Prefer to self-identify:"),
+           TRUE                                 ~ str_replace_all(Gender, fixed(self_id), assigned)),
+         Gender = tidy_commas(Gender)) %>%
+  filter(!is.na(Gender), !Gender %in% c("", "I don't understand the question"),
+         !str_detect(Gender, "Prefer not to respond")) %>%
+  count(Gender)
+
+display_combo <- function(g) {
+  pieces <- str_trim(strsplit(str_replace_all(g, fixed(notcis), "NOTCIS"), ",")[[1]])
+  paste(relabel(pieces, short_gender), collapse = " + ")
+}
+tableS1 <- gender_combos %>%
+  mutate(display = map_chr(Gender, display_combo)) %>%
+  arrange(desc(n), display) %>%
+  transmute(`Identity/Identities selected` = display, count = show_n(n))
+save_table(tableS1, "Table_S1_gender_identity_combinations", "supp")
+```
+
+```{r tableS2}
+# Table S2: each combination of racial/ethnic identities selected
+race_cols <- c(Asian = "race_Asian", Black = "race_Black", Indigenous = "race_Indigenous",
+               Latine = "race_Latine", MENA = "race_MENA", White = "race_White")
+selected <- as.matrix(filter(data, has_race)[race_cols]) == 1
+combos   <- apply(selected, 1, function(row) paste(names(race_cols)[row %in% TRUE], collapse = "-"))
+tableS2 <- tibble(combo = combos) %>%
+  count(combo) %>%
+  arrange(desc(n), combo) %>%
+  transmute(`Identities selected` = combo, count = show_n(n))
+save_table(tableS2, "Table_S2_race_identity_combinations", "supp")
+```
+
+# 4. RQ1: Anxiety and performance
+
+## Figure 2. Distribution of anxiety (students and classes)
+
+Panel A is the student-level histogram. Panel B is a histogram of class means (classes
+with at least 10 students) on the same x-axis, so the two levels can be compared directly.
+
+```{r figure2, fig.width = 9, fig.height = 12}
+student_counts <- count(data, anxiety) %>% mutate(pct = n / sum(n))
+student_mean   <- mean(data$anxiety)
+
+class_anx <- data %>%
+  filter(!is.na(Class)) %>%
+  group_by(Class) %>%
+  summarise(mean_anx = mean(anxiety), n = n()) %>%
+  filter(n >= 10)
+class_mean <- mean(class_anx$mean_anx)
+
+fig2_theme <- theme_minimal() +
+  theme(plot.title  = element_text(size = 24, face = "bold"),
+        axis.title  = element_text(size = 22, face = "bold"),
+        axis.text.y = element_text(size = 20),
+        axis.text.x = element_text(size = 20, angle = 45, hjust = 1, face = "bold"),
+        panel.grid  = element_blank(),
+        axis.line   = element_line(color = "black"),
+        axis.ticks  = element_line(color = "black"))
+anx_scale <- list(scale_x_continuous(breaks = 1:5, labels = c("Not at all", "Very little", "Moderate",
+                                                              "Strong", "Very strong")),
+                  coord_cartesian(xlim = c(0.5, 5.5)))
+mean_line <- function(m, label_size = 6) list(
+  geom_vline(xintercept = m, color = "red", linetype = "dashed", linewidth = 1),
+  annotate("text", x = m + 0.1, y = Inf, label = paste0("Mean = ", round(m, 2)),
+           vjust = 2, hjust = 0, color = "red", size = label_size, fontface = "bold"))
+
+f2a <- ggplot(data, aes(anxiety)) +
+  geom_histogram(binwidth = 1, fill = "steelblue", color = "black", alpha = 0.7) +
+  mean_line(student_mean) +
+  geom_text(data = student_counts, aes(anxiety, n, label = paste0("n=", n)), vjust = -0.5, size = 6.5) +
+  anx_scale +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.15))) +
+  labs(title = paste0("A  Students (n = ", nrow(data), ")"), x = NULL, y = "Number of students") +
+  fig2_theme +
+  theme(axis.text.x = element_blank())
+
+f2b <- ggplot(class_anx, aes(mean_anx)) +
+  geom_histogram(binwidth = 0.25, boundary = 0, fill = "steelblue", color = "black", alpha = 0.7) +
+  mean_line(class_mean) +
+  anx_scale +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.3))) +
+  labs(title = paste0("B  Class means (n = ", nrow(class_anx), " classes)"),
+       x = "Anxiety Level", y = "Number of classes") +
+  fig2_theme +
+  theme(plot.margin = margin(t = 20))
+
+fig2 <- f2a / f2b + plot_layout(heights = c(2.2, 1))
+save_fig(fig2, "Figure_2_anxiety_distribution", 9, 12)
+```
+
+## Figure S1. Distribution of anxiety within each class
+
+Panel A shows the share of all students at each anxiety level. Panel B shows the same
+breakdown for each class with at least 10 students, ordered by class mean anxiety.
+
+```{r figureS1, fig.width = 10, fig.height = 8.5}
+levels5    <- c("Not at all", "Very little", "Moderate", "Strong", "Very strong")
+anx_colors <- setNames(c("#deebf7", "#9ecae1", "#6baed6", "#3182bd", "#08519c"), levels5)
+
+# Share of students at each anxiety level, for all students and for each class
+all_shares <- student_counts %>%
+  transmute(anxiety, share = pct, row = "All students")
+class_shares <- data %>%
+  filter(!is.na(Class)) %>%
+  group_by(Class) %>%
+  filter(n() >= 10) %>%
+  mutate(class_mean = mean(anxiety)) %>%
+  ungroup() %>%
+  count(Class, class_mean, anxiety) %>%
+  group_by(Class) %>%
+  mutate(share = n / sum(n)) %>%
+  ungroup() %>%
+  mutate(row = fct_reorder(as.character(Class), class_mean))
+n_classes <- n_distinct(class_shares$Class)
+
+# One horizontal bar per row, split into the five anxiety levels
+stacked_bars <- function(d, show_labels = FALSE) {
+  d <- mutate(d, level = factor(levels5[anxiety], levels = rev(levels5)))
+  p <- ggplot(d, aes(share, row, fill = level)) +
+    geom_col(width = 0.85) +
+    scale_fill_manual(values = anx_colors, breaks = levels5, name = NULL) +
+    scale_x_continuous(labels = scales::percent, expand = c(0, 0)) +
+    theme_minimal(base_size = 15) +
+    theme(panel.grid = element_blank(),
+          plot.title = element_text(face = "bold", size = 17),
+          axis.title = element_text(face = "bold"),
+          plot.margin = margin(5, 25, 5, 5))
+  if (show_labels) {
+    p <- p + geom_text(aes(label = scales::percent(share, accuracy = 1), group = level),
+                       position = position_stack(vjust = 0.5), size = 5, fontface = "bold",
+                       color = ifelse(d$anxiety >= 4, "white", "black"))
+  }
+  p
+}
+
+s1a <- stacked_bars(all_shares, show_labels = TRUE) +
+  labs(title = paste0("A  All students (n = ", scales::comma(nrow(data)), ")"), x = NULL, y = NULL) +
+  theme(axis.text = element_blank(), legend.position = "top", legend.text = element_text(size = 14))
+
+s1b <- stacked_bars(class_shares) +
+  # Label only the classes with the highest and lowest mean
+  scale_y_discrete(labels = function(x) ifelse(x == x[length(x)], "Highest", ifelse(x == x[1], "Lowest", ""))) +
+  labs(title = paste0("B  Each class (n = ", n_classes, "), ordered by mean anxiety"),
+       x = "Percent of students", y = NULL) +
+  theme(axis.text.y = element_text(face = "italic", size = 13), legend.position = "none")
+
+figS1 <- s1a / s1b + plot_layout(heights = c(1, 9))
+save_fig(figS1, "Figure_S1_anxiety_distribution_by_class", 10, 8.5)
+```
+
+## Table S3. Random-effects structure
+
+Unconditional models for each outcome, on the students with all three outcomes.
+Table S9 uses the same comparison with anxiety as the outcome.
+
+```{r tableS3}
+# Fit `formula` with each random-effects structure in `re` and compare by AIC
+compare_re <- function(formula, df, re, logistic = FALSE) {
+  map_dfr(names(re), function(name) {
+    f <- as.formula(paste(formula, re[[name]]))
+    m <- if (re[[name]] == "" && logistic) glm(f, data = df, family = binomial)
+         else if (re[[name]] == "")        lm(f, data = df)
+         else if (logistic)                glmer(f, data = df, family = binomial, control = glmer_ctrl)
+         else                              lmer(f, data = df)
+    tibble(Model = name, LL = as.numeric(logLik(m)), AIC = AIC(m),
+           singular = re[[name]] != "" && isSingular(m))
+  }) %>%
+    mutate(dAIC = AIC - min(AIC))
+}
+
+s3_re <- c("None" = "", "Class only" = "+ (1|Class)", "Institution only" = "+ (1|Institution)",
+           "Class + Institution" = "+ (1|Class) + (1|Institution)")
+tableS3 <- map_dfr(names(OUTCOMES), function(y) {
+  compare_re(paste(y, "~ 1"), df_base, s3_re, logistic = y == "DFW_binary") %>%
+    mutate(Outcome = OUTCOMES[[y]])
+}) %>%
+  transmute(Outcome, `Random Effects Structure` = Model, `Log-Likelihood` = fmt(LL, 1),
+            AIC = fmt(AIC, 1), `Delta AIC` = fmt(dAIC, 1), `Singular Fit` = if_else(singular, "Yes", ""))
+save_table(tableS3, "Table_S3_random_effects_unconditional", "supp")
+```
+
+## Table 2. Linear vs. curvilinear vs. categorical anxiety
+
+Each outcome uses every student with that outcome. The selected form is the simplest
+one within delta AIC < 2 of the best (Burnham & Anderson, 2002). Each model has one test of
+anxiety: the linear term, the quadratic term, or an omnibus test of the four levels
+(F test, or a likelihood-ratio test for DFW).
+
+```{r table2}
+rq1 <- map(set_names(names(OUTCOMES)), function(y) {
+  df <- filter(data, !is.na(.data[[y]]))
+  list(data        = df,
+       null        = fit_model(y, "1", df),
+       linear      = fit_model(y, FORMS[["linear"]], df),
+       curvilinear = fit_model(y, FORMS[["curvilinear"]], df),
+       categorical = fit_model(y, FORMS[["categorical"]], df))
+})
+
+BEST_FORM <- map_chr(rq1, function(r) {
+  aic <- map_dbl(r[names(FORMS)], AIC)
+  names(aic)[which(aic - min(aic) < 2)[1]]       # FORMS is ordered simplest first
+})
+print(BEST_FORM)
+
+table2 <- map_dfr(names(OUTCOMES), function(y) {
+  r <- rq1[[y]]
+  p_linear    <- filter(coefs(r$linear, r$data), term == "anxiety_c")$p
+  p_quadratic <- filter(coefs(r$curvilinear, r$data), term == "anxiety_c2")$p
+  p_omnibus   <- if (y == "DFW_binary") anova(r$null, r$categorical)$`Pr(>Chisq)`[2]
+                 else anova(r$categorical)$`Pr(>F)`[1]
+  models <- r[names(FORMS)]
+  aic    <- map_dbl(models, AIC)
+  tibble(Outcome  = OUTCOMES[[y]],
+         Model    = c("Linear", "Curvilinear", "Categorical"),
+         N        = map_int(models, nobs),
+         `Anxiety test` = c("Linear term", "Quadratic term", "Omnibus (4 df)"),
+         `P (single test of anxiety)` = fmt_p(c(p_linear, p_quadratic, p_omnibus)),
+         `R2 / Pseudo R2` = fmt(map_dbl(models, r2, null = r$null)),
+         AIC      = fmt(aic),
+         `Delta AIC` = fmt(aic - min(aic)),
+         Selected = if_else(names(FORMS) == BEST_FORM[[y]], "Yes", ""))
+})
+save_table(table2, "Table_2_model_comparison_functional_form", "main")
+```
+
+## Table 3 and Tables S4-S6. Coefficients
+
+Table 3: each outcome in its selected form. Tables S4-S6: every outcome in the linear,
+curvilinear, and categorical form. The outcome is printed on the first row of its block.
+
+```{r table3-S4-S6}
+form_coefs <- function(y, form, p_name = HOLM) {
+  layout_table3(coefs(rq1[[y]][[form]], rq1[[y]]$data), p_name) %>%
+    mutate(Outcome = OUTCOMES[[y]], .before = 1)
+}
+all_outcomes <- function(form, p_name = HOLM) {
+  map_dfr(names(OUTCOMES), form_coefs, form = form, p_name = p_name) %>%
+    mutate(Outcome = first_only(Outcome))
+}
+
+table3 <- map_dfr(names(OUTCOMES), function(y) {
+  form_coefs(y, BEST_FORM[[y]]) %>% mutate(Model = FORM_LAB[[BEST_FORM[[y]]]], .after = Outcome)
+}) %>%
+  mutate(Model = if_else(Outcome == lag(Outcome, default = ""), "", Model),
+         Outcome = first_only(Outcome))
+save_table(table3, "Table_3_selected_model_coefficients", "main")
+
+# S4 has one anxiety term per model, so Holm leaves its p-value unchanged
+save_table(all_outcomes("linear", p_name = "P-value"), "Table_S4_linear_models", "supp")
+save_table(all_outcomes("curvilinear"),                 "Table_S5_curvilinear_models", "supp")
+save_table(all_outcomes("categorical"),                 "Table_S6_categorical_models", "supp")
+```
+
+## Figure 3 and Figure S2. Outcomes by anxiety level
+
+Figure 3 shows each outcome with its selected model. Figure S2 shows all three with
+categorical anxiety. Boxes are zoomed to the whiskers and outliers are not drawn, but
+every student is still used.
+
+```{r figure3-panels}
+anx_axis <- c("Not at All (1)", "Very Little (2)", "Moderate (3)", "Strong (4)", "Very Strong (5)")
+x_anx    <- scale_x_continuous(breaks = 1:5, labels = anx_axis, limits = c(0.5, 5.5), expand = c(0, 0))
+fit_col  <- c(z_aveExam = "#0D47A1", z_FinalGrade = "#1B5E20", DFW_binary = "#4A148C")
+panel_theme <- theme_minimal() +
+  theme(legend.position  = "none",
+        panel.grid.minor = element_blank(),
+        plot.title   = element_text(face = "bold", size = 22, margin = margin(b = 15)),
+        axis.title.x = element_text(size = 21, face = "bold", margin = margin(t = 10)),
+        axis.title.y = element_text(size = 21, face = "bold"),
+        axis.text.x  = element_text(size = 19, face = "bold", angle = 45, hjust = 1, vjust = 1),
+        axis.text.y  = element_text(size = 21, face = "bold"),
+        plot.margin  = margin(t = 15, r = 10, b = 5, l = 5))
+
+# Boxplots of a z-scored outcome, zoomed to the whiskers
+box_panel <- function(y, title, fill, n_size = 5.5) {
+  df   <- rq1[[y]]$data
+  whis <- map(split(df[[y]], df$anxiety), ~ boxplot.stats(.x)$stats)
+  lims <- range(map_dbl(whis, 1), map_dbl(whis, 5))
+  pad  <- 0.08 * diff(lims)
+  ggplot(df, aes(anxiety, .data[[y]])) +
+    geom_boxplot(aes(group = anxiety), fill = fill, alpha = 0.45, outlier.shape = NA,
+                 width = 0.6, linewidth = 0.7, color = "gray25") +
+    geom_text(data = count(df, anxiety), aes(anxiety, lims[2] + 1.5 * pad, label = paste0("n=", n)),
+              inherit.aes = FALSE, size = n_size) +
+    coord_cartesian(ylim = c(lims[1] - pad, lims[2] + 2.2 * pad)) +
+    x_anx + labs(title = title, x = "Anxiety Level", y = "Z-score") + panel_theme
+}
+
+# Observed % DFW at each anxiety level with Wilson 95% CIs
+dfw_panel <- function(title, n_size = 5.5) {
+  z <- 1.96
+  d <- rq1$DFW_binary$data %>%
+    group_by(anxiety) %>%
+    summarise(n = n(), k = sum(DFW_binary), prop = mean(DFW_binary)) %>%
+    mutate(center = (k + z^2 / 2) / (n + z^2),
+           half   = z * sqrt(center * (1 - center) / (n + z^2)))
+  ggplot(d, aes(anxiety, prop)) +
+    geom_errorbar(aes(ymin = pmax(0, center - half), ymax = pmin(1, center + half)),
+                  width = 0.15, linewidth = 1) +
+    geom_point(size = 5, alpha = 0.85, color = "#AB47BC") +
+    geom_text(aes(y = 0.33, label = paste0("n=", n)), size = n_size) +
+    x_anx +
+    scale_y_continuous(labels = scales::percent_format(), breaks = seq(0, 0.30, 0.05)) +
+    coord_cartesian(ylim = c(0, 0.34)) +
+    labs(title = title, x = "Anxiety Level", y = "Percent DFW") +
+    panel_theme + theme(panel.grid.major.x = element_blank())
+}
+
+# Model estimates on top of a panel: means with 95% CIs for categorical anxiety, the
+# fitted curve for linear/quadratic anxiety (with a 95% band for DFW).
+model_layer <- function(y, form) {
+  m <- rq1[[y]][[form]]
+  if (form == "categorical") {
+    if (y == "DFW_binary") return(NULL)
+    means <- as.data.frame(emmeans(m, ~ anxiety_cat)) %>% mutate(anxiety = as.numeric(anxiety_cat))
+    return(geom_pointrange(data = means, aes(anxiety, emmean, ymin = lower.CL, ymax = upper.CL),
+                           inherit.aes = FALSE, color = fit_col[[y]], shape = 18,
+                           size = 1.3, linewidth = 1.3))
+  }
+  grid <- tibble(anxiety = seq(1, 5, by = 0.05), anxiety_c = anxiety - 1, anxiety_c2 = anxiety_c^2)
+  if (inherits(m, "lm")) {
+    grid$fit <- predict(m, grid)
+    return(geom_line(data = grid, aes(anxiety, fit), inherit.aes = FALSE,
+                     color = fit_col[[y]], linewidth = 1.3))
+  }
+
+  # DFW: predicted % DFW at each anxiety value, averaged over every student's own class
+  # and institution effect. Students in the same class share an effect, so we average
+  # over the distinct effects, weighted by how many students have each one.
+  re_offset <- predict(m) - predict(m, re.form = NA)
+  offsets   <- count(tibble(offset = round(re_offset, 8)), offset)
+  X <- model.matrix(delete.response(terms(m, fixed.only = TRUE)), grid)
+  average_prob <- function(b) {
+    probs <- plogis(outer(drop(X %*% b), offsets$offset, "+"))
+    drop(probs %*% offsets$n) / sum(offsets$n)
+  }
+  grid$fit <- average_prob(fixef(m))
+
+  # 95% band: repeat the calculation for 1,000 draws of the fixed effects
+  set.seed(SEED)
+  draws <- MASS::mvrnorm(1000, fixef(m), as.matrix(vcov(m)))
+  sims  <- apply(draws, 1, average_prob)                 # one column per draw
+  grid$lo <- apply(sims, 1, quantile, 0.025)
+  grid$hi <- apply(sims, 1, quantile, 0.975)
+
+  list(geom_ribbon(data = grid, aes(anxiety, ymin = lo, ymax = hi), inherit.aes = FALSE,
+                   fill = fit_col[[y]], alpha = 0.25),
+       geom_line(data = grid, aes(anxiety, fit), inherit.aes = FALSE, color = fit_col[[y]], linewidth = 1.3))
+}
+
+# Pairwise comparisons of anxiety levels from the categorical model (Tukey-adjusted):
+# upper triangle = significance, lower triangle = difference (percentage points for DFW)
+pairwise_matrix <- function(y, caption = NULL) {
+  is_dfw <- y == "DFW_binary"
+  emm    <- emmeans(rq1[[y]]$categorical, ~ anxiety_cat, type = if (is_dfw) "response" else "link")
+  est    <- as.data.frame(emm)[[if (is_dfw) "prob" else "emmean"]]
+  comps  <- as.data.frame(pairs(emm, adjust = "tukey"))
+  lv     <- str_extract_all(as.character(comps$contrast), "[0-9]+")    # e.g. "anxiety_cat1 - anxiety_cat3"
+  lo     <- as.integer(map_chr(lv, 1))
+  hi     <- as.integer(map_chr(lv, 2))
+  sig    <- if_else(stars(comps$p.value) == "", "ns", stars(comps$p.value))
+  diffs  <- if (is_dfw) sprintf("%.1f%%", 100 * (est[hi] - est[lo])) else sprintf("%.2f", est[hi] - est[lo])
+  cells  <- bind_rows(tibble(Row = 1:5, Column = 1:5, lab = "—", fill = "—"),
+                      tibble(Row = lo,  Column = hi,  lab = sig,   fill = sig),
+                      tibble(Row = hi,  Column = lo,  lab = diffs, fill = "white"))
+  ggplot(cells, aes(Column, Row)) +
+    geom_tile(aes(fill = fill), color = "black", linewidth = 0.8, width = 1, height = 1) +
+    geom_text(aes(label = lab), size = 8, fontface = "bold") +
+    scale_fill_manual(values = c("***" = "#bbbbbb", "**" = "#cccccc", "*" = "#dddddd",
+                                 "ns" = "#eeeeee", "—" = "#f5f5f5", white = "white")) +
+    scale_x_continuous(breaks = 1:5, limits = c(0.5, 5.5), expand = c(0, 0)) +
+    scale_y_reverse(breaks = 1:5, limits = c(5.5, 0.5), expand = c(0, 0)) +
+    labs(caption = caption) +
+    theme_minimal() +
+    theme(axis.title = element_blank(), axis.text = element_text(size = 23, face = "bold"),
+          panel.grid = element_blank(), legend.position = "none",
+          plot.caption = element_text(hjust = 0.5, size = 14, color = "gray30"))
+}
+```
+
+```{r figure3, fig.width = 16, fig.height = 21}
+f3_exam   <- box_panel("z_aveExam", "A  Average Exam", "#42A5F5") +
+  model_layer("z_aveExam", BEST_FORM[["z_aveExam"]])
+f3_grade  <- box_panel("z_FinalGrade", "B  Final Grade", "#4CAF50") +
+  model_layer("z_FinalGrade", BEST_FORM[["z_FinalGrade"]])
+f3_dfw    <- dfw_panel("C  DFW Status") +
+  model_layer("DFW_binary", BEST_FORM[["DFW_binary"]])
+f3_matrix <- pairwise_matrix("z_aveExam") + coord_fixed()
+
+# Exam (A) above its pairwise matrix, Final Grade (B) above DFW (C)
+fig3 <- wrap_plots(A = f3_exam, B = f3_grade, M = f3_matrix, C = f3_dfw,
+                   design = "AB\nMC", heights = c(1, 1.3)) &
+  theme(plot.margin = margin(t = 25, r = 40, b = 35, l = 20))
+save_fig(fig3, "Figure_3_outcomes_by_anxiety", 16, 21)
+
+# Same panels in one row, without the matrix
+fig3_row <- (f3_exam | f3_grade | f3_dfw) & theme(plot.margin = margin(20, 30, 20, 20))
+save_fig(fig3_row, "Figure_3_outcomes_by_anxiety_1x3", 22, 9)
+```
+
+```{r figureS2, fig.width = 18, fig.height = 11}
+s2_exam  <- box_panel("z_aveExam", "A  Average Exam", "#42A5F5", n_size = 3.6) +
+  model_layer("z_aveExam", "categorical")
+s2_grade <- box_panel("z_FinalGrade", "B  Final Grade", "#4CAF50", n_size = 3.6) +
+  model_layer("z_FinalGrade", "categorical")
+s2_dfw   <- dfw_panel("C  DFW Status", n_size = 3.6)
+
+figS2 <- (s2_exam  / pairwise_matrix("z_aveExam", "lm(z_aveExam ~ anxiety)")) |
+         (s2_grade / pairwise_matrix("z_FinalGrade", "lm(z_FinalGrade ~ anxiety)")) |
+         (s2_dfw   / pairwise_matrix("DFW_binary", "glmer(DFW ~ anxiety + (1|Class) + (1|Institution))"))
+save_fig(figS2, "Figure_S2_outcomes_by_anxiety_categorical", 18, 11)
+```
+
+# 4b. RQ1: Does the anxiety slope vary across classes? (Tables S7-S8, Figure S3)
+
+Exam and Final Grade are z-scored within class, so class intercepts are zero by
+design. The question is whether the anxiety slope varies across classes. DFW is left
+out because its class-slope variance was estimated at zero (singular fit).
+
+Each class gets a random slope on within-class anxiety (`anx_cwc` = student - class
+mean), with class-mean anxiety (`anx_cm_c`, centered) as a covariate.
+
+- **Table S7:** the average within-class slope, the SD of class slopes, and a
+  likelihood-ratio test of that SD (boundary-adjusted: 50:50 mixture of chi-square distributions with 0 and 1 df).
+- **Table S8:** the selected model's coefficients with the class random slope, laid
+  out like Table 3.
+
+```{r classroom-models}
+cls_data <- data %>%
+  filter(!is.na(Class)) %>%
+  group_by(Class) %>%
+  mutate(class_mean = mean(anxiety), anx_cwc = anxiety - class_mean) %>%
+  ungroup() %>%
+  mutate(anx_cm_c = class_mean - mean(anxiety))
+
+slope_term <- "+ (0 + anx_cwc | Class)"
+fit_lmer <- function(f, df) lmer(as.formula(f), data = df, REML = FALSE,
+                                 control = lmerControl(optimizer = "bobyqa"))
+
+cls <- map(set_names(c("z_aveExam", "z_FinalGrade")), function(y) {
+  df    <- filter(cls_data, !is.na(.data[[y]]))
+  fixed <- paste(y, "~", FORMS[[BEST_FORM[[y]]]], "+ anx_cm_c")
+  no_slope   <- lm(as.formula(fixed), data = df)
+  with_slope <- fit_lmer(paste(fixed, slope_term), df)                     # Table S8
+  avg_slope  <- fit_lmer(paste(y, "~ anx_cwc + anx_cm_c", slope_term), df) # Table S7
+  chi <- max(0, 2 * (as.numeric(logLik(with_slope)) - as.numeric(logLik(no_slope))))
+  list(data  = df,
+       model = with_slope,
+       chi   = chi,
+       p     = 0.5 * pchisq(chi, 1, lower.tail = FALSE),
+       slope = fixef(avg_slope)[["anx_cwc"]],
+       se    = sqrt(vcov(avg_slope)["anx_cwc", "anx_cwc"]),
+       sd    = attr(VarCorr(with_slope)$Class, "stddev")[["anx_cwc"]])
+})
+```
+
+```{r tablesS7-S8}
+tableS7 <- imap_dfr(cls, function(r, y) tibble(
+  Outcome = OUTCOMES[[y]],
+  `Average within-class slope` = fmt(r$slope),
+  SE = fmt(r$se),
+  `95% CI` = fmt_ci(r$slope - 1.96 * r$se, r$slope + 1.96 * r$se),
+  `SD of class slopes` = fmt(r$sd),
+  `LRT chi-sq` = fmt(r$chi, 2),
+  `P-value` = fmt_p(r$p)))
+save_table(tableS7, "Table_S7_classroom_random_slopes", "supp")
+
+tableS8 <- imap_dfr(cls, function(r, y) {
+  layout_table3(coefs(r$model, r$data)) %>% mutate(Outcome = OUTCOMES[[y]], .before = 1)
+}) %>%
+  mutate(Outcome = first_only(Outcome))
+save_table(tableS8, "Table_S8_classroom_random_slope_coefficients", "supp")
+```
+
+```{r figureS3, fig.width = 13, fig.height = 7.5}
+# Each class's slope = average within-class slope + that class's estimated deviation
+slope_panel <- function(y, x_title = NULL) {
+  r <- cls[[y]]
+  d <- as.data.frame(ranef(r$model, condVar = TRUE)) %>%
+    mutate(slope = r$slope + condval, rank = rank(slope, ties.method = "first"))
+  ggplot(d, aes(rank, slope)) +
+    geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+    geom_pointrange(aes(ymin = slope - 1.96 * condsd, ymax = slope + 1.96 * condsd), size = 0.25) +
+    scale_y_continuous(breaks = seq(-0.6, 0, 0.1)) +
+    coord_cartesian(ylim = c(-0.6, 0)) +
+    labs(subtitle = OUTCOMES[[y]], x = x_title,
+         y = "Class-specific within-class anxiety slope\n(SD per anxiety level)") +
+    theme_minimal(base_size = 13) +
+    theme(panel.grid.minor = element_blank(), plot.subtitle = element_text(hjust = 0.5))
+}
+figS3 <- (slope_panel("z_aveExam") / slope_panel("z_FinalGrade", "Classes, ordered by slope")) +
+  plot_annotation(title = "Anxiety-performance slope in each class (model estimates with 95% intervals)")
+save_fig(figS3, "Figure_S3_class_specific_slopes", 13, 7.5)
+```
+
+# 5. RQ2a: Does anxiety differ by identity? (Figure 4, Tables S9-S11)
+
+```{r rq2a-data}
+mm_data <- data %>%
+  filter(!is.na(Class)) %>%
+  mutate(intersection = if_else(has_race & !is.na(FirstGen),
+                                paste(race_category_final, FirstGen, sep = "||"), NA))
+```
+
+## Table S9. Random-effects structure, anxiety as the outcome
+
+```{r tableS9}
+s9_data <- filter(data, !is.na(FirstGen), !is.na(Class), !is.na(Institution))
+s9_re <- c("Fixed only" = "", "Class only" = "+ (1|Class)", "Institution only" = "+ (1|Institution)",
+           "Crossed (Inst + Class)" = "+ (1|Institution) + (1|Class)")
+tableS9 <- bind_rows(
+  `First generation` = compare_re("anxiety ~ FirstGen", s9_data, s9_re),
+  Gender             = compare_re("anxiety ~ gender_cat", filter(s9_data, !is.na(gender_cat)), s9_re),
+  `Race/Ethnicity`   = compare_re("anxiety ~ race_category_final", filter(s9_data, has_race), s9_re),
+  .id = "Predictor") %>%
+  transmute(Predictor = if_else(Model == "Fixed only", Predictor, ""), Model,
+            `Log Likelihood` = fmt(LL, 2), AIC = fmt(AIC, 1), `Delta AIC` = fmt(dAIC, 1))
+save_table(tableS9, "Table_S9_random_effects_anxiety_outcome", "supp")
+```
+
+## Table S10. Variance in anxiety between vs. within identity groups
+
+```{r tableS10}
+variance_split <- function(df, var) {
+  df <- df %>% filter(!is.na(.data[[var]])) %>% group_by(.data[[var]]) %>% filter(n() >= 10) %>% ungroup()
+  vc <- as.data.frame(VarCorr(lmer(as.formula(paste0("anxiety ~ 1 + (1|", var, ") + (1|Class)")), df)))
+  between <- vc$vcov[vc$grp == var]
+  within  <- vc$vcov[vc$grp == "Residual"]
+  total   <- sum(vc$vcov)
+  tibble(`Between Group Variance` = fmt(between), `Within Group Variance` = fmt(within),
+         `% Between` = fmt(100 * between / total), `% Within` = fmt(100 * within / total),
+         `Ratio Within to Between` = fmt(within / between))
+}
+tableS10 <- bind_rows(
+  `First generation` = variance_split(mm_data, "FirstGen"),
+  Gender             = variance_split(mm_data, "gender_cat"),
+  `Race/Ethnicity`   = variance_split(filter(mm_data, has_race), "race_category_final"),
+  .id = "Identity")
+save_table(tableS10, "Table_S10_within_between_variance", "supp")
+```
+
+## Table S11 and Figure 4. Each group vs. the class-adjusted mean
+
+Each group's model-based mean (with a class random intercept) is compared with the
+n-weighted mean of all groups in that panel, the "class-adjusted mean". CIs are
+unadjusted. P-values (and Figure 4's stars) are Holm-corrected within each identity.
+Groups with fewer than 10 students are left out.
+
+```{r tableS11}
+group_vs_mean <- function(df, var) {
+  df  <- df %>% filter(!is.na(.data[[var]])) %>% group_by(.data[[var]]) %>% filter(n() >= 10) %>% ungroup()
+  emm <- emmeans(lmer(as.formula(paste("anxiety ~", var, "+ (1|Class)")), data = df),
+                 specs = var, lmer.df = "asymptotic")
+  res <- as.data.frame(summary(emm, infer = TRUE)) %>%
+    rename(category = 1, M = emmean, ci_lower = asymp.LCL, ci_upper = asymp.UCL) %>%
+    mutate(category = as.character(category)) %>%
+    left_join(count(df, category = .data[[var]]), by = "category")
+  # Contrast for group i: its mean minus the n-weighted mean of all groups
+  w <- res$n / sum(res$n)
+  weights <- map(seq_along(w), function(i) {
+    v <- -w
+    v[i] <- 1 - w[i]
+    v
+  })
+  dev <- as.data.frame(contrast(emm, method = set_names(weights, res$category)))
+  res %>% mutate(ref = sum(w * M), diff = M - ref,
+                 diff_lower = diff - 1.96 * dev$SE, diff_upper = diff + 1.96 * dev$SE,
+                 p_holm = p.adjust(dev$p.value, "holm"), sig = stars(p_holm))
+}
+mm <- list(firstgen     = group_vs_mean(mm_data, "FirstGen"),
+           gender       = group_vs_mean(mm_data, "gender_cat"),
+           race         = group_vs_mean(filter(mm_data, has_race), "race_category_final"),
+           intersection = group_vs_mean(mm_data, "intersection"))
+
+# Group labels: long for the table, short for the figure
+label_group <- function(x, identity, long = TRUE) {
+  if (identity == "intersection") {
+    parts <- str_split_fixed(x, fixed("||"), 2)
+    return(paste(relabel(parts[, 1], if (long) race_long else race_short),
+                 if (long) "x" else "×", relabel(parts[, 2], firstgen_lab)))
+  }
+  map <- list(firstgen = firstgen_lab,
+              gender   = if (long) gender_long else gender_short,
+              race     = if (long) race_long else race_short)[[identity]]
+  relabel(x, map)
+}
+IDENTITY <- c(firstgen = "First generation", gender = "Gender", race = "Race/Ethnicity",
+              intersection = "Race x First generation")
+
+tableS11 <- imap_dfr(mm, function(d, identity) transmute(d,
+  Category = label_group(category, identity), n,
+  M = fmt(M), `95% CI (mean)` = fmt_ci(ci_lower, ci_upper),
+  `Class-adjusted mean` = fmt(ref),
+  Difference = fmt(diff), `95% CI (difference)` = fmt_ci(diff_lower, diff_upper),
+  !!HOLM := fmt_p(p_holm)))
+save_table(tableS11, "Table_S11_marginal_means_vs_grand_mean", "supp")
+```
+
+```{r figure4, fig.width = 24, fig.height = 18}
+round_out <- function(x) c(floor(min(0, x) * 10), ceiling(max(0, x) * 10)) / 10
+lims_abc  <- round_out(unlist(map(mm[c("firstgen", "gender", "race")], ~ c(.x$diff_lower, .x$diff_upper))))
+lims_d    <- round_out(c(mm$intersection$diff_lower, mm$intersection$diff_upper))
+x_lab     <- "Difference from class-adjusted\nmean anxiety"
+
+identity_panel <- function(identity, title, colors, lims, x_title = NULL) {
+  d <- mutate(mm[[identity]], label = label_group(category, identity, long = FALSE))
+  color_by    <- if (is.null(colors)) aes(color = diff) else aes(color = label)
+  color_scale <- if (is.null(colors)) scale_color_gradient2(low = "#0000FF", mid = "#8B008B", high = "#FF0000")
+                 else scale_color_manual(values = colors)
+  ggplot(d, aes(reorder(label, diff), diff)) +
+    geom_hline(yintercept = 0, linetype = "dashed", color = "gray50", linewidth = 1) +
+    geom_errorbar(modifyList(aes(ymin = diff_lower, ymax = diff_upper), color_by), width = 0.3, linewidth = 2) +
+    geom_point(color_by, size = 8) +
+    geom_text(modifyList(aes(label = sig, y = diff_upper), color_by),
+              size = 12, hjust = -0.2, vjust = 0.75, fontface = "bold") +
+    geom_text(aes(label = paste0("n=", n), y = lims[2] + 0.2 * diff(lims)), hjust = 0, size = 7) +
+    color_scale +
+    coord_flip(ylim = lims, clip = "off") +
+    labs(title = title, x = NULL, y = x_title) +
+    theme_minimal() +
+    theme(legend.position = "none", panel.grid.major.y = element_blank(),
+          plot.title   = element_text(size = 26, face = "bold"),
+          axis.text.y  = element_text(size = 22, face = "bold"),
+          axis.text.x  = element_text(size = 20, face = "bold"),
+          axis.title.x = element_text(size = 24, face = "bold"),
+          plot.margin  = margin(10, 130, 10, 10))
+}
+left <- identity_panel("firstgen", "A  First-generation status", firstgen_colors, lims_abc) /
+        identity_panel("gender", "B  Gender", gender_colors, lims_abc) /
+        identity_panel("race", "C  Race/Ethnicity", race_colors, lims_abc, x_lab) +
+        plot_layout(heights = c(1, 1.5, 3))
+right <- identity_panel("intersection", "D  Race/Ethnicity ×\nFirst-generation status", NULL, lims_d, x_lab)
+fig4 <- (left | right) + plot_layout(widths = c(1.5, 1))
+save_fig(fig4, "Figure_4_anxiety_by_identity", 24, 18)
+```
+
+## Race x first-generation interaction test (reported in the text, no table)
+
+Does the association between first-generation status and anxiety differ by race/ethnicity?
+Likelihood-ratio test of the additive model against the model with the interaction (ML fits).
+
+```{r helpers-wec}
+# Weighted effect coding with the largest group omitted (used for the 48 models)
+add_wec <- function(df, var, new) {
+  f <- factor(df[[var]])
+  contrasts(f) <- contr.wec(f, omitted = names(which.max(table(f))))
+  df[[new]] <- f
+  df
+}
+```
+
+```{r race-x-firstgen-test}
+rxf_data <- filter(data, has_race, !is.na(FirstGen), !is.na(Class))
+rxf_add  <- lmer(anxiety ~ race_category_final + FirstGen + (1|Class), data = rxf_data, REML = FALSE)
+rxf_int  <- lmer(anxiety ~ race_category_final * FirstGen + (1|Class), data = rxf_data, REML = FALSE)
+rxf_test <- anova(rxf_add, rxf_int)
+print(rxf_test)
+
+rxf_stat <- tibble(
+  N          = nobs(rxf_int),
+  `Chi-sq`   = fmt(rxf_test$Chisq[2], 2),
+  df         = rxf_test$Df[2],
+  p          = fmt_p(rxf_test$`Pr(>Chisq)`[2]),
+  `AIC (additive)`    = fmt(AIC(rxf_add), 1),
+  `AIC (interaction)` = fmt(AIC(rxf_int), 1),
+  `Delta AIC (interaction - additive)` = fmt(AIC(rxf_int) - AIC(rxf_add), 1))
+save_table(rxf_stat, "Text_race_x_firstgen_interaction_test", "main")
+cat(sprintf("chi-sq(%d) = %s, p = %s; delta AIC = %s\n", rxf_stat$df, rxf_stat$`Chi-sq`,
+            rxf_stat$p, rxf_stat$`Delta AIC (interaction - additive)`))
+```
+
+# 6. RQ2b: Anxiety, identity, and performance (Tables 4-7, S12-S23, Figures 5 and S4)
+
+## The 48 models
+
+Four samples x four model types x three outcomes. Every sample requires all three
+outcomes, so model types are comparable within a sample. Each model's coefficient
+table is saved to `models_48/`, and the ones in the paper are copied below.
+
+```{r models-48}
+samples <- list(
+  race_only     = filter(df_base, has_race) %>% add_wec("race_category_final", "race_wec"),
+  gender_only   = filter(df_base, !is.na(gender_cat)) %>% add_wec("gender_cat", "gender_wec"),
+  firstgen_only = filter(df_base, !is.na(FirstGen)) %>% add_wec("FirstGen", "FirstGen_wec"),
+  combined      = filter(df_base, has_race, !is.na(gender_cat), !is.na(FirstGen)) %>%
+                    add_wec("race_category_final", "race_wec") %>%
+                    add_wec("gender_cat", "gender_wec") %>%
+                    add_wec("FirstGen", "FirstGen_wec"))
+# Combined models list first-generation, gender, then race, so the coefficient tables
+# come out in that order
+demo_terms <- c(race_only = "race_wec", gender_only = "gender_wec", firstgen_only = "FirstGen_wec",
+                combined = "FirstGen_wec + gender_wec + race_wec")
+
+model_rhs <- function(outcome, demo, type) {
+  anx <- FORMS[[BEST_FORM[[outcome]]]]
+  dem <- demo_terms[[demo]]
+  switch(type,
+         anxiety_only      = anx,
+         demographics_only = dem,
+         main_effects      = paste(anx, "+", dem),
+         interactions      = paste0("(", anx, ") * (", dem, ")"))
+}
+
+# Numbered M1 (exam, race, anxiety only) to M48 (DFW, combined, interactions)
+specs <- expand_grid(outcome = names(OUTCOMES), demo = names(demo_terms),
+                     type = c("anxiety_only", "demographics_only", "main_effects", "interactions")) %>%
+  mutate(num = row_number(), name = paste0("M", num, "_", outcome, "_", demo, "_", type))
+
+dfw_null <- map(samples, ~ fit_model("DFW_binary", "1", .x))
+
+m48 <- pmap(specs, function(outcome, demo, type, num, name) {
+  df <- samples[[demo]]
+  m  <- fit_model(outcome, model_rhs(outcome, demo, type), df)
+  # Overall model test: F test (OLS) or likelihood-ratio test against the null model (DFW)
+  if (inherits(m, "lm")) {
+    f <- summary(m)$fstatistic
+    test_p <- pf(f[1], f[2], f[3], lower.tail = FALSE)
+  } else {
+    test_p <- anova(dfw_null[[demo]], m)$`Pr(>Chisq)`[2]
+  }
+  cf  <- coefs(m, df)
+  tab <- layout_48(cf, m)
+  write.csv(tab, file.path(DIR[["m48"]], paste0(name, "_formatted.csv")),
+            row.names = FALSE, fileEncoding = "UTF-8")
+  list(model = m, coefs = cf, table = tab,
+       fit = tibble(Model = name, Model_Number = num, Outcome = outcome, Demo_Approach = demo,
+                    Model_Type = type, R_squared = r2(m, dfw_null[[demo]]), AIC = AIC(m),
+                    Test_p_value = unname(test_p), N = nobs(m)))
+})
+
+fit48 <- map_dfr(m48, "fit") %>%
+  group_by(Outcome, Demo_Approach) %>%
+  mutate(Delta_AIC = AIC - min(AIC), Best_Model = if_else(Delta_AIC == 0, "***", "")) %>%
+  ungroup()
+write.csv(fit48, file.path(DIR[["m48"]], "model_fit_summary_all48.csv"), row.names = FALSE)
+```
+
+## Table 4 and Tables S12-S13. Model comparison by AIC
+
+```{r AIC-tables}
+APPROACH <- c(firstgen_only = "First generation", gender_only = "Gender",
+              race_only = "Race/Ethnicity", combined = "Combined")
+TYPE_LAB <- c(anxiety_only = "Anxiety Only", demographics_only = "Demographics Only",
+              main_effects = "Main Effects", interactions = "Interactions")
+
+aic_table <- function(outcome) {
+  fit48 %>%
+    filter(Outcome == outcome) %>%
+    arrange(match(Demo_Approach, names(APPROACH)), match(Model_Type, names(TYPE_LAB))) %>%
+    group_by(Demo_Approach) %>%
+    mutate(Approach = c(APPROACH[[Demo_Approach[1]]], paste0("(N=", N[1], ")"), "", "")) %>%
+    ungroup() %>%
+    transmute(Approach, `Model Type` = TYPE_LAB[Model_Type],
+              !!(if (outcome == "DFW_binary") "Pseudo R2" else "R2") := fmt(R_squared),
+              AIC = fmt(AIC, 1), `Delta AIC` = fmt(Delta_AIC, 1))
+}
+save_table(aic_table("z_aveExam"),    "Table_4_AIC_demographics_exam", "main")
+save_table(aic_table("z_FinalGrade"), "Table_S12_AIC_demographics_final_grade", "supp")
+save_table(aic_table("DFW_binary"),   "Table_S13_AIC_demographics_DFW", "supp")
+```
+
+## Tables 5-7 and Tables S14-S22. Coefficient tables (main-effects models only)
+
+The interaction models are still fit (they appear in the AIC tables and the response
+letter), but their coefficient tables are no longer part of the supplement.
+
+```{r coefficient-tables}
+coefficient_tables <- tribble(
+  ~file,                                  ~model, ~where,
+  "Table_5_exam_main_effects_firstgen",       11, "main",
+  "Table_6_exam_main_effects_gender",          7, "main",
+  "Table_7_exam_main_effects_race",            3, "main",
+  "Table_S14_exam_main_effects_combined",     15, "supp",
+  "Table_S15_grade_main_effects_firstgen",    27, "supp",
+  "Table_S16_grade_main_effects_gender",      23, "supp",
+  "Table_S17_grade_main_effects_race",        19, "supp",
+  "Table_S18_grade_main_effects_combined",    31, "supp",
+  "Table_S19_DFW_main_effects_firstgen",      43, "supp",
+  "Table_S20_DFW_main_effects_gender",        39, "supp",
+  "Table_S21_DFW_main_effects_race",          35, "supp",
+  "Table_S22_DFW_main_effects_combined",      47, "supp")
+pwalk(coefficient_tables, function(file, model, where) save_table(m48[[model]]$table, file, where))
+```
+
+## Table S23. Cell sizes: identity group x anxiety level
+
+```{r tableS23}
+cell_table <- function(df, var, map, heading) {
+  counts <- df %>%
+    mutate(Group = relabel(.data[[var]], map), level = anx_lab[as.character(anxiety_cat)]) %>%
+    count(Group, level) %>%
+    pivot_wider(names_from = level, values_from = n, values_fill = 0) %>%
+    mutate(Total = rowSums(across(-Group))) %>%
+    mutate(across(-Group, ~ if_else(.x == 0, "0", show_n(.x)))) %>%
+    arrange(Group)
+  bind_rows(tibble(Group = heading), counts)
+}
+tableS23 <- bind_rows(
+  cell_table(samples$firstgen_only, "FirstGen", firstgen_lab, "First-generation Status"),
+  cell_table(samples$gender_only, "gender_cat", gender_long, "Gender"),
+  cell_table(samples$race_only, "race_category_final", race_long, "Race/Ethnicity")) %>%
+  select(Group, all_of(unname(anx_lab)), Total)
+save_table(tableS23, "Table_S23_cell_sizes_identity_by_anxiety", "supp")
+```
+
+## Figure 5 and Figure S4. Outcomes by anxiety within identity groups
+
+Raw group means at each anxiety level (% for DFW). Cells with fewer than 10 students
+are omitted. Figure 5 shows Average Exam and Figure S4 shows all three outcomes.
+
+```{r group-means}
+groups <- list(
+  "First generation" = list(group = relabel(data$FirstGen, firstgen_lab), colors = firstgen_colors),
+  "Gender"           = list(group = relabel(data$gender_cat, gender_short), colors = gender_colors),
+  "Race/Ethnicity"   = list(group = if_else(data$has_race, relabel(data$race_category_final, race_short), NA),
+                            colors = race_colors))
+
+# Mean outcome (as % for DFW) at each anxiety level, by group or for all students
+outcome_value <- function(y) data[[y]] * if (y == "DFW_binary") 100 else 1
+group_means <- function(y, group) {
+  tibble(group = group, anxiety = data$anxiety, value = outcome_value(y)) %>%
+    filter(!is.na(group), !is.na(value)) %>%
+    group_by(group, anxiety) %>%
+    summarise(mean = mean(value), n = n(), .groups = "drop") %>%
+    filter(n >= 10)
+}
+overall_means <- function(y) {
+  tibble(anxiety = data$anxiety, value = outcome_value(y)) %>%
+    filter(!is.na(value)) %>%
+    group_by(anxiety) %>%
+    summarise(mean = mean(value))
+}
+```
+
+```{r figure5, fig.width = 20, fig.height = 26}
+overall_color <- c("Overall mean (all students)" = "black")
+exam_panel <- function(identity, title, colors, y_title = NULL, x_labels = FALSE) {
+  d <- bind_rows(group_means("z_aveExam", groups[[identity]]$group),
+                 mutate(overall_means("z_aveExam"), group = names(overall_color))) %>%
+    mutate(group = factor(group, levels = names(colors)))
+  ggplot(d, aes(anxiety, mean, color = group, group = group)) +
+    geom_line(linewidth = 3, alpha = 0.9) +
+    geom_point(size = 8, alpha = 0.95) +
+    scale_color_manual(values = colors, name = NULL) +
+    scale_x_continuous(breaks = 1:5, labels = if (x_labels) anx_lab else NULL) +
+    labs(title = title, x = if (x_labels) "Mean Anxiety Level" else NULL, y = y_title) +
+    theme_minimal() +
+    theme(plot.title  = element_text(face = "bold", size = 38),
+          axis.title  = element_text(size = 36, face = "bold"),
+          axis.text.y = element_text(size = 34, face = "bold"),
+          axis.text.x = element_text(size = 32, face = "bold", angle = 45, hjust = 1, vjust = 1),
+          legend.text = element_text(size = 32),
+          legend.key.height = unit(2.5, "cm"), legend.key.width = unit(2.5, "cm"),
+          panel.grid.minor = element_blank(), plot.margin = margin(10, 50, 10, 10))
+}
+fig5 <- exam_panel("First generation", "A  First-generation status",
+                   c(firstgen_colors[c("Continuing generation", "First generation")], overall_color)) /
+        exam_panel("Gender", "B  Gender", c(gender_colors, overall_color), "Average exam score (z-scored)") /
+        exam_panel("Race/Ethnicity", "C  Race/Ethnicity", c(race_colors, overall_color), x_labels = TRUE)
+save_fig(fig5, "Figure_5_exam_by_anxiety_and_identity", 20, 26)
+```
+
+```{r figureS4, fig.width = 18, fig.height = 15}
+s4_ylab <- c(z_aveExam = "Average Exam (z)", z_FinalGrade = "Final Grade (z)", DFW_binary = "% DFW")
+s4_row <- function(identity, first_row = FALSE, last_row = FALSE) {
+  panels <- map(names(OUTCOMES), function(y) {
+    ggplot(group_means(y, groups[[identity]]$group), aes(anxiety, mean, color = group, group = group)) +
+      geom_line(data = overall_means(y), aes(anxiety, mean), inherit.aes = FALSE,
+                color = "black", linewidth = 1.2, linetype = "dashed") +
+      geom_line(linewidth = 1) +
+      geom_point(size = 2.5) +
+      scale_color_manual(values = groups[[identity]]$colors, name = identity) +
+      scale_x_continuous(breaks = 1:5) +
+      labs(title = if (first_row) OUTCOMES[[y]], x = if (last_row) "Anxiety level", y = s4_ylab[[y]]) +
+      theme_minimal(base_size = 14) +
+      theme(panel.grid.minor = element_blank())
+  })
+  wrap_plots(panels, nrow = 1) + plot_layout(guides = "collect")
+}
+figS4 <- (s4_row("First generation", first_row = TRUE) / s4_row("Gender") /
+          s4_row("Race/Ethnicity", last_row = TRUE)) +
+  plot_annotation(caption = "Dashed black line = all students. Cells with n < 10 omitted.")
+save_fig(figS4, "Figure_S4_outcomes_by_anxiety_and_identity", 18, 15)
+```
+
+# 7. Reviewer-requested checks (Figure S5, Table S24, and response-letter tables)
+
+## Interaction terms before and after correction (Reviewer 2, comment 5)
+
+One row per interaction model: how many interaction terms are significant before and
+after Holm correction, how many would be expected by chance, the omnibus test of all
+interaction terms (interaction vs. main-effects model), and the smallest cell size.
+
+```{r response-interactions}
+response_interactions <- specs %>%
+  filter(type == "interactions") %>%
+  pmap_dfr(function(outcome, demo, type, num, name) {
+    terms <- filter(m48[[num]]$coefs, grepl(":", term, fixed = TRUE))
+    test  <- anova(m48[[num - 1]]$model, m48[[num]]$model)     # model num - 1 is main effects
+    if (outcome == "DFW_binary") {
+      omnibus   <- paste0("LRT chi-sq(", test$Df[2], ") = ", fmt(test$Chisq[2], 2))
+      p_omnibus <- test$`Pr(>Chisq)`[2]
+    } else {
+      omnibus   <- paste0("F(", test$Df[2], ", ", test$Res.Df[2], ") = ", fmt(test$F[2], 2))
+      p_omnibus <- test$`Pr(>F)`[2]
+    }
+    tibble(Outcome = OUTCOMES[[outcome]],
+           Model = paste0("M", num, " (", APPROACH[[demo]], ")"),
+           `Interaction terms` = nrow(terms),
+           `Omnibus test` = omnibus,
+           `P (omnibus)` = fmt_p(p_omnibus),
+           `Raw p < .05` = sum(terms$p < .05),
+           `Expected by chance (k x .05)` = fmt(nrow(terms) * 0.05, 1),
+           `Holm-corrected p < .05` = sum(terms$p_holm < .05),
+           `Smallest cell n` = show_n(min(terms$n)),
+           `Terms with cell n < 30` = sum(terms$n < 30))
+  })
+save_table(response_interactions, "Response_Table_interaction_multiple_comparisons", "resp")
+```
+
+## Figure S5 and Table S24. k-means: choosing the number of clusters (Reviewer 1)
+
+Students are clustered on standardized anxiety and Average Exam for k = 1-8, judged
+by the elbow in within-cluster SS, mean silhouette width (undefined for k = 1), and
+the gap statistic. Table S24 gives the numbers behind each panel of Figure S5, and the
+same table is copied to the response letter.
+
+The gap rule (Tibshirani et al., 2001) picks the smallest k with
+Gap(k) >= Gap(k+1) - SE(k+1). The `Gap rule margin` column shows
+Gap(k) - [Gap(k+1) - SE(k+1)], so the chosen k is the first row where it is >= 0.
+
+```{r kmeans}
+X  <- scale(as.matrix(drop_na(data[c("anxiety", "z_aveExam")])))
+ks <- 1:8
+fits <- map(ks, function(k) {
+  set.seed(SEED + k)
+  kmeans(X, k, nstart = 50, iter.max = 100)
+})
+distances <- dist(X)
+silhouette_width <- map_dbl(ks, function(k) {
+  if (k == 1) return(NA)
+  mean(silhouette(fits[[k]]$cluster, distances)[, "sil_width"])
+})
+set.seed(SEED)
+gap_tab <- as.data.frame(clusGap(X, kmeans, K.max = 8, B = 50, d.power = 2,
+                                 nstart = 50, iter.max = 100, verbose = FALSE)$Tab)
+k_gap <- maxSE(gap_tab$gap, gap_tab$SE.sim, method = "Tibs2001SEmax")
+
+gap_margin <- gap_tab$gap - (lead(gap_tab$gap) - lead(gap_tab$SE.sim))   # NA for the last k
+
+kmeans_table <- tibble(
+  k = ks,
+  `Within-cluster SS` = fmt(map_dbl(fits, "tot.withinss"), 1),
+  `% variance explained` = fmt(100 * map_dbl(fits, ~ .x$betweenss / .x$totss), 1),
+  `Mean silhouette` = ifelse(is.na(silhouette_width), "", fmt(silhouette_width)),
+  Gap = fmt(gap_tab$gap),
+  `Gap SE` = fmt(gap_tab$SE.sim),
+  `Gap rule margin` = ifelse(is.na(gap_margin), "", fmt(gap_margin)),
+  `Chosen by gap rule` = if_else(ks == k_gap, "Yes", ""))
+save_table(kmeans_table, "Table_S24_kmeans_choosing_k", "supp")
+save_table(kmeans_table, "Response_Table_kmeans_choosing_k", "resp")
+```
+
+```{r figureS5, fig.width = 18, fig.height = 6.5}
+k_df <- tibble(k = ks, wss = map_dbl(fits, "tot.withinss"), sil = silhouette_width,
+               gap = gap_tab$gap, se = gap_tab$SE.sim)
+k_panel <- function(y, title, y_lab) {
+  ggplot(drop_na(k_df, all_of(y)), aes(k, .data[[y]])) +
+    geom_line(linewidth = 1) +
+    geom_point(size = 3) +
+    scale_x_continuous(breaks = ks, limits = c(0.6, 8.4)) +
+    labs(title = title, x = "Number of clusters (k)", y = y_lab) +
+    theme_minimal(base_size = 18) +
+    theme(plot.title = element_text(face = "bold"), panel.grid.minor = element_blank(),
+          plot.margin = margin(10, 20, 10, 10))
+}
+figS5 <- k_panel("wss", "A  Within-cluster sum of squares", "WSS") |
+         k_panel("sil", "B  Mean silhouette width", "Silhouette") |
+         (k_panel("gap", "C  Gap statistic", "Gap") +
+            geom_errorbar(aes(ymin = gap - se, ymax = gap + se), width = 0.15))
+save_fig(figS5, "Figure_S5_kmeans_choosing_k", 18, 6.5)
+```
+
+```{r session}
+sessionInfo()
+```

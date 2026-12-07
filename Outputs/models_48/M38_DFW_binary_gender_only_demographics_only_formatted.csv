@@ -1,0 +1,5 @@
+"Variable","Estimate","SE","z value","95% CI","Holm-corrected p-value"
+"Intercept","-2.653","0.268","-9.894","[-3.178, -2.127]","< 0.001"
+"Men","-0.183","0.073","-2.494","[-0.326, -0.039]","0.038"
+"Individuals with queer genders and/or intersex identities","0.072","0.236","0.304","[-0.391, 0.535]","0.761"
+"Women (back-calculated)","0.081","0.035","2.299","[0.012, 0.151]","0.043"

@@ -1,0 +1,4 @@
+"Variable","Estimate","SE","z value","95% CI","Holm-corrected p-value"
+"Intercept","-2.771","0.260","-10.664","[-3.280, -2.261]","< 0.001"
+"First generation","0.642","0.068","9.444","[0.509, 0.775]","< 0.001"
+"Continuing generation (back-calculated)","-0.278","0.029","-9.444","[-0.336, -0.220]","< 0.001"

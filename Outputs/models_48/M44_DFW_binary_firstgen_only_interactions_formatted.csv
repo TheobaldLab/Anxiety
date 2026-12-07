@@ -1,0 +1,7 @@
+"Variable","Estimate","SE","z value","95% CI","Holm-corrected p-value"
+"Intercept","-3.738","0.272","-13.751","[-4.271, -3.206]","< 0.001"
+"Linear","0.495","0.044","11.174","[0.408, 0.582]","< 0.001"
+"First generation","0.753","0.151","4.975","[0.457, 1.050]","< 0.001"
+"Continuing generation (back-calculated)","-0.326","0.066","-4.975","[-0.455, -0.198]","< 0.001"
+"First generation x Linear","-0.067","0.058","-1.161","[-0.180, 0.046]","0.491"
+"Continuing generation x Linear (back-calculated)","0.029","0.025","1.161","[-0.020, 0.078]","0.491"

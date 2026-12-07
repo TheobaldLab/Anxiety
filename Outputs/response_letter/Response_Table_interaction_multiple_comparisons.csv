@@ -1,0 +1,13 @@
+"Outcome","Model","Interaction terms","Omnibus test","P (omnibus)","Raw p < .05","Expected by chance (k x .05)","Holm-corrected p < .05","Smallest cell n","Terms with cell n < 30"
+"Average Exam (Z-scored)","M4 (Race/Ethnicity)",36,"F(32, 6521) = 1.00","0.460",1,"1.8",0,"13",6
+"Average Exam (Z-scored)","M8 (Gender)",12,"F(8, 6517) = 1.54","0.137",3,"0.6",0,"23",1
+"Average Exam (Z-scored)","M12 (First generation)",8,"F(4, 6587) = 0.21","0.933",0,"0.4",0,"223",0
+"Average Exam (Z-scored)","M16 (Combined)",56,"F(44, 6316) = 1.19","0.187",6,"2.8",0,"13",7
+"Final Grade (Z-scored)","M20 (Race/Ethnicity)",18,"F(16, 6539) = 0.91","0.558",0,"0.9",0,"131",0
+"Final Grade (Z-scored)","M24 (Gender)",6,"F(4, 6523) = 0.59","0.670",0,"0.3",0,"264",0
+"Final Grade (Z-scored)","M28 (First generation)",4,"F(2, 6591) = 0.68","0.504",0,"0.2",0,"1994",0
+"Final Grade (Z-scored)","M32 (Combined)",28,"F(22, 6340) = 0.83","0.687",0,"1.4",0,"122",0
+"DFW Status","M36 (Race/Ethnicity)",9,"LRT chi-sq(8) = 3.72","0.881",0,"0.5",0,"132",0
+"DFW Status","M40 (Gender)",3,"LRT chi-sq(2) = 1.76","0.414",0,"0.2",0,"264",0
+"DFW Status","M44 (First generation)",2,"LRT chi-sq(1) = 1.31","0.252",0,"0.1",0,"1998",0
+"DFW Status","M48 (Combined)",14,"LRT chi-sq(11) = 7.74","0.736",0,"0.7",0,"123",0
